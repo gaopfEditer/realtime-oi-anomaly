@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AssetResearchView from './asset-research';
 
 const DEMO_EMAIL = '';
 const DEMO_PASSWORD = '';
@@ -9,6 +10,7 @@ const TABS = [
   { id: 'radar', label: '雷达' },
   { id: 'watch', label: '观察池' },
   { id: 'strategy', label: '策略' },
+  { id: 'research', label: '资产研究' },
   { id: 'global', label: '全球' },
   { id: 'macro', label: '宏观' },
   { id: 'fund', label: '资金' },
@@ -1102,6 +1104,7 @@ export default function HomePage() {
   const [backtest, setBacktest] = useState(null);
   const [backtestErr, setBacktestErr] = useState('');
   const [backtestLoading, setBacktestLoading] = useState(false);
+  const [researchPane, setResearchPaneState] = useState('vol');
 
   const [watchStage, setWatchStage] = useState('active');
   const [watchQ, setWatchQ] = useState('');
@@ -1128,6 +1131,8 @@ export default function HomePage() {
     const sp = new URLSearchParams(window.location.search);
     const t = sp.get('tab');
     if (t && TABS.some((x) => x.id === t)) setTab(t);
+    const pane = sp.get('pane');
+    if (pane === 'vol' || pane === 'oi') setResearchPaneState(pane);
   }, []);
 
   useEffect(() => {
@@ -1150,6 +1155,26 @@ export default function HomePage() {
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', id);
+      if (id === 'research') {
+        const pane = url.searchParams.get('pane');
+        const next = pane === 'oi' || pane === 'vol' ? pane : 'vol';
+        url.searchParams.set('pane', next);
+        setResearchPaneState(next);
+      } else {
+        url.searchParams.delete('pane');
+      }
+      window.history.replaceState({}, '', url);
+    }
+  }, []);
+
+  const setResearchPane = useCallback((pane) => {
+    const next = pane === 'oi' ? 'oi' : 'vol';
+    setResearchPaneState(next);
+    setTab('research');
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', 'research');
+      url.searchParams.set('pane', next);
       window.history.replaceState({}, '', url);
     }
   }, []);
@@ -1401,6 +1426,10 @@ export default function HomePage() {
           loading={backtestLoading && !backtest}
           onReload={loadBacktest}
         />
+      ) : null}
+
+      {tab === 'research' ? (
+        <AssetResearchView pane={researchPane} onPane={setResearchPane} />
       ) : null}
 
       {tab === 'global' ? (
