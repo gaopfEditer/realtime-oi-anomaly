@@ -83,6 +83,7 @@ function qualifiesOiAnomaly(absPct, absDelta, strategy = {}) {
   if (strategy.oiTriggerMinPct > 0 && absPct < strategy.oiTriggerMinPct) return false;
   if (strategy.oiTriggerMinAbsUsd > 0 && absDelta < strategy.oiTriggerMinAbsUsd) return false;
   if (absPct < 0.5) return false;
+  if (absPct > 5.0) return true;
   if (absPct < 1.2 && absDelta < 3e6) return false;
   if (absPct >= 2.0 && absDelta >= 3e5) return true;
   if (absDelta >= 2e6 && absPct >= 0.8) return true;

@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { createWatchlist, DEFAULT_STRATEGY, OPTIMIZED_STRATEGY, VOLUME_STRATEGY, RR_STRATEGY } = require('./watchlist');
 const { summarizeLiquidations, judgeOiSignal } = require('./signals');
+const { qualifiesOiAnomaly } = require('./oi-anomaly');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -217,13 +218,6 @@ const PRICE_MAJOR_RELAX_PCT = 1.2;
 const PRICE_NOTIONAL_MIN = 1e6; // ≥$1M for mid band
 const PRICE_FORCE_PCT = 3.0;
 const PRICE_ALT_FORCE_NOTIONAL = 5e5; // non-majors still need ≥$500K at |pct|≥3%
-const OI_STRONG_PCT = 2.0;
-const OI_STRONG_DELTA = 3e5; // $300K
-const OI_DOLLAR_ONLY = 2e6; // $2M + ≥0.8%
-const OI_SMALLCAP_PCT = 4.0;
-const OI_SMALLCAP_DELTA = 2e5; // $200K
-const OI_SKIP_PCT = 1.2; // skip micro-% unless huge $
-const OI_SKIP_DELTA_OVERRIDE = 3e6;
 const FLOW_BOARD_KEYS = [
   'oi_up_value', 'oi_down_value', 'perp_in_value', 'perp_out_value', 'spot_in_value', 'spot_out_value',
 ];
@@ -286,21 +280,6 @@ function qualifiesPriceAnomaly(symbol, absPct, notional) {
     return n >= PRICE_ALT_FORCE_NOTIONAL;
   }
   if (n >= PRICE_NOTIONAL_MIN) return true;
-  return false;
-}
-
-function qualifiesOiAnomaly(absPct, absDelta, symbol = '') {
-  if (!(absDelta > 0) || !Number.isFinite(absPct)) return false;
-  // Microscopic % is never an 异动 even with huge $ (BTC 0.08% noise)
-  if (absPct < 0.5) return false;
-  if (absPct < OI_SKIP_PCT && absDelta < OI_SKIP_DELTA_OVERRIDE) return false;
-  if (absPct >= OI_STRONG_PCT && absDelta >= OI_STRONG_DELTA) return true;
-  // Dollar-heavy majors: need ~1%+ band (not sub-1% noise) and >=$3M
-  if (absDelta >= OI_DOLLAR_ONLY && absPct >= 0.8 && MAJOR_SYMBOLS.has(symbol)) return true;
-  if (absDelta >= OI_DOLLAR_ONLY && absPct >= 0.8) return true;
-  if (absPct >= OI_SMALLCAP_PCT && absDelta >= OI_SMALLCAP_DELTA) return true;
-  // $5M override still needs meaningful % (>=0.5 already gated)
-  if (absDelta >= OI_SKIP_DELTA_OVERRIDE && MAJOR_SYMBOLS.has(symbol)) return true;
   return false;
 }
 

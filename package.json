@@ -11,6 +11,7 @@
     "test:watch": "node scripts/test-watchlist.js",
     "test:signals": "node scripts/test-signals.js",
     "test:asset-research": "node scripts/test-asset-research.js",
+    "test:oi-anomaly": "node scripts/test-oi-anomaly.js",
     "backtest:fetch": "python scripts/backtest/fetch_history.py",
     "backtest:repair": "python scripts/backtest/repair_cache.py",
     "backtest:replay": "node scripts/backtest/replay.js",
