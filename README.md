@@ -194,6 +194,17 @@ npm run backtest:judgment-overlay
 
 数据来自仓库内静态回测 JSON，不参与实时轮询；点右下「刷新」重新读取。没有回测文件时页面会提示先运行哪条命令。
 
+### 资产研究（Research）
+顶栏「资产研究」是从 [task-os](https://github.com/gaopfEditer/task-os) 提交 `5f5f49c` 迁入的只读快照，不接实时轮询，也不重算数字。
+
+- 大涨大跌：`/?tab=research&pane=vol`。波动快照 `frontend/public/data/asset-research/vol-2026-12-07-1032.json`（冻结 2026-12-07 10:32:26 香港时间），含反转报告、最新会话、主要资产均值、一二梯队币。
+- 小币种 OI 异动：`/?tab=research&pane=oi`。快照 `frontend/public/data/asset-research/oi-anomaly.json`，含异动流与下午/live 热榜。
+- 页首黄条沿用快照里的口径：样本频率不是期望值，不构成交易建议；OI 只说明杠杆在动，单独不给方向。
+
+```powershell
+npm run test:asset-research
+```
+
 ### 币种详情
 `/coin/[symbol]`：OI 序列、5m K 线、VWAP、资金费率、多空比、清算分布、分交易所 OI，以及清算摘要与延续/反转判定面板。
 
