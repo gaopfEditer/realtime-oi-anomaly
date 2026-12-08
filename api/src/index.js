@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
 const { createWatchlist, DEFAULT_STRATEGY, OPTIMIZED_STRATEGY, VOLUME_STRATEGY, RR_STRATEGY } = require('./watchlist');
+const { summarizeLiquidations, judgeOiSignal } = require('./signals');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -396,6 +397,17 @@ const seenAnomalyKeys = new Set(); // dedupe key: symbol|kind|bucketTs
 /** per-symbol coin detail enrichment cache */
 const coinEnrichCache = new Map(); // symbol → { at, data }
 const COIN_ENRICH_TTL_MS = 30000;
+
+// ——— 清算指标轮询 ———
+// 只跟踪“观察池 + 近期 OI 异动 + 主流币 + 高成交额”子集，避免对全市场逐币打接口。
+const LIQ_WINDOW_MS = 60 * 60 * 1000;
+const LIQ_KEEP_MS = 2 * 60 * 60 * 1000;
+const LIQ_POLL_MS = 60 * 1000;
+const LIQ_MAX_SYMBOLS = 36;
+/** symbol → { events: [], sources: Set, updatedAt } */
+const liqStore = new Map();
+let liqPolling = false;
+let liqLastPollAt = 0;
 
 /**
  * 异动后观察池：OI 异动自动入池，阶段机 + 双向入场计划 + 失效条件。
@@ -1455,11 +1467,18 @@ function pushAnomaly(partial) {
   if (anomalies.length > TARGET_FEED) trimAnomaliesToTarget();
   // OI 异动自动进入观察池；价格异动只进异动流，不单独开观察
   if (a.eventKind === 'oi') {
+    const row = market.get(a.symbol);
+    if (row) {
+      attachLiquidationToRow(row);
+      a.liquidation = row.liquidation || null;
+      a.judgment = buildAnomalyJudgment(a);
+    }
     try {
-      watchlist.register(a, market.get(a.symbol), market.get('BTC'));
+      watchlist.register(a, row, market.get('BTC'));
     } catch (err) {
       console.warn('[watch] register failed:', err.message);
     }
+    scheduleLiquidationRefresh();
   }
   return true;
 }
@@ -1579,6 +1598,10 @@ function refreshAnomalyMeta() {
     a.timeLabel = hhmm(a.ts);
     const row = market.get(a.symbol);
     if (row?.price) a.price = row.price;
+    if (row) {
+      a.liquidation = row.liquidation || null;
+      if (a.eventKind === 'oi') a.judgment = buildAnomalyJudgment(a);
+    }
   }
 }
 
@@ -1621,6 +1644,7 @@ function flowSide(item) {
 }
 
 function rebuildOverview() {
+  refreshAnomalySignals();
   let breadthUp = 0;
   let breadthDown = 0;
   let perpFlowSum = 0;
@@ -1813,6 +1837,8 @@ function rebuildOverview() {
       priceMoves: anomalies.filter((a) => a.eventKind === 'price').length,
       resonance: anomalies.filter((a) => a.eventKind === 'state').length,
     },
+    liquidations: aggregateLiquidationOverview(),
+    signalStats: buildSignalStats(),
   };
   summaryPrevSnap = summary;
 
@@ -2046,7 +2072,8 @@ async function fetchOkxLiquidations(base, markPrice) {
       for (const d of (block.details || [])) details.push(d);
     }
     const events = [];
-    for (const d of details) {
+    details.sort((a, b) => (Number(b.ts || b.time) || 0) - (Number(a.ts || a.time) || 0));
+    for (const d of details.slice(0, 500)) {
       const px = Number(d.bkPx);
       const sz = Number(d.sz);
       if (!(px > 0) || !(sz > 0)) continue;
@@ -2077,7 +2104,7 @@ async function fetchBinanceForceOrders(pair) {
     const data = await fetchJson(url, { timeoutMs: 8000 });
     if (!Array.isArray(data)) return [];
     return data.map((d) => {
-      const px = Number(d.price || d.averagePrice);
+      const px = Number(d.averagePrice || d.price);
       const qty = Number(d.origQty || d.executedQty);
       const notional = px * qty;
       const side = String(d.side).toUpperCase() === 'SELL' ? 'long' : 'short'; // sell = long liq
@@ -2160,6 +2187,257 @@ function buildLiqMap(events, markPrice, { buckets = 16, rangePct = 0.08 } = {}) 
     })),
     sources: [...sources],
   };
+}
+
+function trendOf(pct, threshold = 0.05) {
+  const v = Number(pct) || 0;
+  return v >= threshold ? 'up' : v <= -threshold ? 'down' : 'unknown';
+}
+
+function buildJudgmentForRow(row, overrides = {}) {
+  if (!row) return null;
+  const w15 = (row.windows && row.windows['15m']) || {};
+  const w1h = (row.windows && row.windows['1h']) || {};
+  return judgeOiSignal({
+    oiPct: overrides.oiPct != null ? overrides.oiPct : w15.oiPct,
+    pricePct: overrides.pricePct != null ? overrides.pricePct : w15.pricePct,
+    quadrant: overrides.quadrant,
+    oiRetentionPct: overrides.oiRetentionPct,
+    priceSinceDetectPct: overrides.priceSinceDetectPct,
+    vwapDistancePct: overrides.vwapDistancePct,
+    funding: row.funding,
+    trend15: overrides.trend15 || trendOf(w15.pricePct, 0.05),
+    trend1h: overrides.trend1h || trendOf(w1h.pricePct, 0.1),
+    liquidation: row.liquidation || null,
+  });
+}
+
+function buildAnomalyJudgment(a) {
+  const row = market.get(a.symbol);
+  if (!row) return null;
+  const w15 = (row.windows && row.windows['15m']) || {};
+  const w1h = (row.windows && row.windows['1h']) || {};
+  return judgeOiSignal({
+    oiPct: Number(a.oiDeltaPct) || 0,
+    pricePct: Number(w15.pricePct) || 0,
+    funding: row.funding,
+    trend15: trendOf(w15.pricePct, 0.05),
+    trend1h: trendOf(w1h.pricePct, 0.1),
+    liquidation: row.liquidation || null,
+  });
+}
+
+function refreshAnomalySignals() {
+  for (const a of anomalies) {
+    const row = market.get(a.symbol);
+    if (!row) continue;
+    a.liquidation = row.liquidation || null;
+    if (a.eventKind === 'oi') a.judgment = buildAnomalyJudgment(a);
+  }
+}
+
+function liqEventKey(e) {
+  return `${e.exchange || 'unknown'}|${Number(e.ts) || 0}|${e.side}|`
+    + `${Math.round((Number(e.price) || 0) * 1e8)}|${Math.round(Number(e.notional) || 0)}`;
+}
+
+function mergeLiqEvents(symbol, events) {
+  const rec = liqStore.get(symbol) || { events: [], sources: new Set(), updatedAt: 0 };
+  const byKey = new Map(rec.events.map((e) => [liqEventKey(e), e]));
+  for (const e of events || []) {
+    if (!e || !(Number(e.notional) > 0) || !(Number(e.ts) > 0)) continue;
+    byKey.set(liqEventKey(e), e);
+  }
+  const cutoff = Date.now() - LIQ_KEEP_MS;
+  rec.events = [...byKey.values()]
+    .filter((e) => Number(e.ts) >= cutoff)
+    .sort((a, b) => Number(a.ts) - Number(b.ts))
+    .slice(-4000);
+  rec.updatedAt = Date.now();
+  liqStore.set(symbol, rec);
+}
+
+function attachLiquidationToRow(row, now = Date.now()) {
+  if (!row) return null;
+  const rec = liqStore.get(row.symbol);
+  if (!rec) {
+    row.liquidation = null;
+    return null;
+  }
+  const summary = summarizeLiquidations(rec.events, { now, windowMs: LIQ_WINDOW_MS });
+  row.liquidation = summary.available ? summary : null;
+  return row.liquidation;
+}
+
+function attachLiquidationToRows(now = Date.now()) {
+  for (const row of market.values()) attachLiquidationToRow(row, now);
+  refreshAnomalySignals();
+}
+
+function liqSymbolsToTrack() {
+  const out = new Set(['BTC', 'ETH', 'SOL']);
+  try {
+    for (const e of watchlist.list({ stage: 'active', limit: 40 })) {
+      if (out.size >= LIQ_MAX_SYMBOLS) break;
+      out.add(e.symbol);
+    }
+  } catch (_err) {
+    // 观察池未就绪时忽略
+  }
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const a of anomalies) {
+    if (out.size >= LIQ_MAX_SYMBOLS) break;
+    if (a.eventKind === 'oi' && a.ts >= cutoff) out.add(a.symbol);
+  }
+  if (out.size < LIQ_MAX_SYMBOLS) {
+    const top = [...market.values()]
+      .filter((r) => r.price > 0)
+      .sort((a, b) => (b.quoteVolume24h || 0) - (a.quoteVolume24h || 0));
+    for (const r of top) {
+      if (out.size >= LIQ_MAX_SYMBOLS) break;
+      out.add(r.symbol);
+    }
+  }
+  return [...out].slice(0, LIQ_MAX_SYMBOLS);
+}
+
+async function refreshLiquidations() {
+  if (liqPolling) return { skipped: true };
+  liqPolling = true;
+  liqLastPollAt = Date.now();
+  const symbols = liqSymbolsToTrack();
+  try {
+    await mapPool(symbols, 4, async (symbol) => {
+      const row = market.get(symbol);
+      const pair = (row && row.pair) || `${symbol}USDT`;
+      const mark = row && (row.markPrice || row.price);
+      const [bn, okx] = await Promise.all([
+        fetchBinanceForceOrders(pair).catch(() => []),
+        fetchOkxLiquidations(symbol, mark).catch(() => []),
+      ]);
+      mergeLiqEvents(symbol, [...bn, ...okx]);
+    });
+  } finally {
+    liqPolling = false;
+    attachLiquidationToRows();
+  }
+  return { symbols: symbols.length };
+}
+
+async function ensureLiquidation(symbol, { force = false } = {}) {
+  const key = String(symbol || '').toUpperCase();
+  const row = market.get(key);
+  if (!row) return null;
+  const rec = liqStore.get(key);
+  if (!force && rec && Date.now() - rec.updatedAt < LIQ_POLL_MS) {
+    return attachLiquidationToRow(row);
+  }
+  const [bn, okx] = await Promise.all([
+    fetchBinanceForceOrders(row.pair || `${key}USDT`).catch(() => []),
+    fetchOkxLiquidations(key, row.markPrice || row.price).catch(() => []),
+  ]);
+  mergeLiqEvents(key, [...bn, ...okx]);
+  const summary = attachLiquidationToRow(row);
+  refreshAnomalySignals();
+  return summary;
+}
+
+function scheduleLiquidationRefresh() {
+  const now = Date.now();
+  if (now - liqLastPollAt < 45 * 1000) return;
+  refreshLiquidations().catch((err) => console.warn('[liq] refresh failed:', err.message));
+}
+
+function aggregateLiquidationOverview(now = Date.now()) {
+  let longUsd = 0;
+  let shortUsd = 0;
+  let recentLong = 0;
+  let recentShort = 0;
+  const sources = new Set();
+  const rows = [];
+  for (const [symbol, rec] of liqStore) {
+    const s = summarizeLiquidations(rec.events, { now, windowMs: LIQ_WINDOW_MS });
+    if (!s.available) continue;
+    longUsd += s.longUsd;
+    shortUsd += s.shortUsd;
+    recentLong += s.recent5m.longUsd;
+    recentShort += s.recent5m.shortUsd;
+    for (const src of s.sources) sources.add(src);
+    const row = market.get(symbol);
+    rows.push({
+      symbol,
+      name: (row && row.name) || symbol,
+      totalUsd: s.totalUsd,
+      longUsd: s.longUsd,
+      shortUsd: s.shortUsd,
+      netUsd: s.netUsd,
+      longSharePct: s.longSharePct,
+      shortSharePct: s.shortSharePct,
+      dominantSide: s.dominantSide,
+      burstRatio: s.burstRatio,
+      display: s.display,
+      judgment: row ? buildJudgmentForRow(row) : null,
+    });
+  }
+  const totalUsd = longUsd + shortUsd;
+  rows.sort((a, b) => b.totalUsd - a.totalUsd);
+  const longShare = totalUsd > 0 ? longUsd / totalUsd : 0;
+  const shortShare = totalUsd > 0 ? shortUsd / totalUsd : 0;
+  return {
+    available: totalUsd > 0,
+    updatedAt: now,
+    windowMin: Math.round(LIQ_WINDOW_MS / 60000),
+    tracked: liqStore.size,
+    longUsd: Math.round(longUsd),
+    shortUsd: Math.round(shortUsd),
+    totalUsd: Math.round(totalUsd),
+    netUsd: Math.round(shortUsd - longUsd),
+    longSharePct: Number((longShare * 100).toFixed(1)),
+    shortSharePct: Number((shortShare * 100).toFixed(1)),
+    dominantSide: totalUsd <= 0
+      ? 'none'
+      : longShare >= 0.55 ? 'long' : shortShare >= 0.55 ? 'short' : 'balanced',
+    recent5m: {
+      longUsd: Math.round(recentLong),
+      shortUsd: Math.round(recentShort),
+      netUsd: Math.round(recentShort - recentLong),
+    },
+    sources: [...sources],
+    display: {
+      long: formatUsd(longUsd),
+      short: formatUsd(shortUsd),
+      total: formatUsd(totalUsd),
+      net: formatUsd(shortUsd - longUsd, { signed: true }),
+    },
+    top: rows.slice(0, 10).map((r, i) => ({ rank: i + 1, ...r })),
+    note: totalUsd > 0
+      ? `跟踪 ${liqStore.size} 个活跃合约 · 近${Math.round(LIQ_WINDOW_MS / 60000)}分钟公开强平`
+      : '暂无公开强平数据（接口可能不可达）',
+  };
+}
+
+function buildSignalStats() {
+  const counts = { continuation: 0, reversal: 0, neutral: 0, total: 0 };
+  const rows = [];
+  for (const a of anomalies) {
+    if (a.eventKind !== 'oi' || !a.judgment) continue;
+    counts.total += 1;
+    counts[a.judgment.type] = (counts[a.judgment.type] || 0) + 1;
+    if (rows.length < 6) {
+      rows.push({
+        symbol: a.symbol,
+        name: a.name,
+        ts: a.ts,
+        timeLabel: a.timeLabel,
+        oiDeltaPct: a.oiDeltaPct,
+        label: a.judgment.label,
+        type: a.judgment.type,
+        direction: a.judgment.direction,
+        confidence: a.judgment.confidence,
+      });
+    }
+  }
+  return { ...counts, rows };
 }
 
 const TF_TO_INTERVAL = {
@@ -2295,7 +2573,10 @@ function buildCoinDetailBase(symbol) {
       longLiq: '$0',
       shortLiq: '$0',
       buckets: [],
+      summary: null,
     },
+    liquidationStats: null,
+    signal: null,
     layers: {
       openInterest: {
         label: '未平仓',
@@ -2569,9 +2850,24 @@ async function enrichCoinDetail(symbol, { tf = '15m' } = {}) {
     note: '全网持仓以币安序列为主；OKX/Gate 有则叠加展示',
   };
 
-  // Liquidation map
+  // Liquidation map + summary + continuation/reversal signal
   const liqEvents = [...(binanceForce || []), ...(okxLiq || [])];
   const liquidationMap = buildLiqMap(liqEvents, markPrice, { buckets: 18, rangePct: 0.06 });
+  const liquidationStats = summarizeLiquidations(liqEvents, {
+    now: Date.now(),
+    windowMs: LIQ_WINDOW_MS,
+  });
+  liquidationMap.summary = liquidationStats;
+  const w15 = (row && row.windows && row.windows['15m']) || {};
+  const w1h = (row && row.windows && row.windows['1h']) || {};
+  const signal = judgeOiSignal({
+    oiPct: w15.oiPct,
+    pricePct: w15.pricePct,
+    funding: row && row.funding,
+    trend15: trendOf(w15.pricePct, 0.05),
+    trend1h: trendOf(w1h.pricePct, 0.1),
+    liquidation: liquidationStats,
+  });
 
   const lsCharts = {
     exchange: 'Binance',
@@ -2635,6 +2931,8 @@ async function enrichCoinDetail(symbol, { tf = '15m' } = {}) {
     },
     oiSeriesFull,
     liquidationMap,
+    liquidationStats,
+    signal,
     oiByExchange: exRows.map((r) => ({
       exchange: r.exchange,
       oi: r.oi,
@@ -2716,6 +3014,7 @@ async function enrichCoinDetail(symbol, { tf = '15m' } = {}) {
       { key: 'chart', title: '合约K线', status: perpCandles.length ? 'live' : 'mixed' },
       { key: 'relative', title: '相对表现', status: 'live' },
       { key: 'liquidation', title: '清算地图', status: liquidationMap.empty ? 'mixed' : 'live' },
+      { key: 'signal', title: '延续/反转判定', status: 'live' },
       { key: 'layers', title: '全市场分层', status: 'mixed' },
       { key: 'ls', title: '多空比', status: ls ? 'live' : 'mixed' },
       { key: 'oiEx', title: '分交易所未平仓', status: 'mixed' },
@@ -2731,6 +3030,8 @@ async function enrichCoinDetail(symbol, { tf = '15m' } = {}) {
     candles: patch.candles,
     oiSeriesFull: patch.oiSeriesFull,
     liquidationMap: patch.liquidationMap,
+    liquidationStats: patch.liquidationStats,
+    signal: patch.signal,
     oiByExchange: patch.oiByExchange,
     stats: patch.stats,
     layers: patch.layers,
@@ -2766,6 +3067,7 @@ async function bootstrap() {
       if (row) a.chips = makeChips(row, EVENT_TYPES[a.event] || EVENT_TYPES.oi_surge);
     }
     rebuildOverview();
+    refreshLiquidations().catch((err) => console.warn('[liq] bootstrap failed:', err.message));
     watchlist.updateAll(market, market.get('BTC'));
     saveWatchStore(true);
     console.log(`[EzRadar] ready source=${dataSource} symbols=${market.size} anomalies=${anomalies.length} watch=${watchlist.stats().active}`);
@@ -2810,6 +3112,7 @@ setInterval(() => {
   // Board snapshot every BOARD_REFRESH_MS (~20s); sticky blend avoids full-grid wipe
   rebuildHotBoards();
   rebuildOverview();
+  attachLiquidationToRows();
   // 观察池与榜单同频更新：OI 保留、箱体、触发位、评分都随时间变化
   try {
     watchlist.updateAll(market, market.get('BTC'));
@@ -2823,6 +3126,10 @@ setInterval(() => {
 setInterval(() => {
   refreshAnomalyMeta();
 }, 30000);
+
+setInterval(() => {
+  refreshLiquidations().catch((err) => console.warn('[liq] poll failed:', err.message));
+}, LIQ_POLL_MS);
 
 const corsOrigins = (
   process.env.CORS_ORIGINS ||
@@ -2861,6 +3168,7 @@ app.get('/', (_req, res) => {
     pollHintMs: POLL_HINT_MS,
     symbols: market.size,
     watchlistActive: watchlist.stats().active,
+    liquidationSymbols: liqStore.size,
   });
 });
 
@@ -2877,6 +3185,12 @@ app.get('/api/v1/config', (_req, res) => {
       profile: WATCH_PROFILE,
       strategy: WATCH_STRATEGY,
       stages: watchlist.stageCatalog(),
+    },
+    liquidation: {
+      pollMs: LIQ_POLL_MS,
+      windowMin: Math.round(LIQ_WINDOW_MS / 60000),
+      maxSymbols: LIQ_MAX_SYMBOLS,
+      tracked: liqStore.size,
     },
     dataSource,
   });
@@ -2954,6 +3268,8 @@ app.get('/api/v1/oi-moves', (req, res) => {
       direction: a.event,
       directionLabel: a.eventLabel,
       directionSide: a.side,
+      liquidation: a.liquidation || null,
+      judgment: a.judgment || null,
       ageSec: a.ageSec,
       timeLabel: a.timeLabel,
       ts: a.ts,
@@ -2969,11 +3285,71 @@ app.get('/api/v1/oi-moves', (req, res) => {
   const preview = rows.slice(0, 8).map((row, i) =>
     i < 3
       ? { ...row, locked: false }
-      : { ...row, locked: true, price: null, oiDeltaAbsDisplay: '••••', oiDeltaPct: null, name: '••••', directionLabel: '•••' },
+      : {
+        ...row,
+        locked: true,
+        price: null,
+        oiDeltaAbsDisplay: '••••',
+        oiDeltaPct: null,
+        name: '••••',
+        directionLabel: '•••',
+        liquidation: null,
+        judgment: null,
+      },
   );
   return res.json({
     meta: { vip: false, vipRequired: VIP_REQUIRED, locked: true, total: rows.length, previewTotal: preview.length, generatedAt: Date.now(), dataSource },
     moves: preview,
+  });
+});
+
+app.get('/api/v1/liquidations', (req, res) => {
+  const vip = effectiveVip(req);
+  const limit = Math.min(Math.max(Number(req.query.limit) || 12, 1), 40);
+  const payload = aggregateLiquidationOverview();
+  const { top, ...aggregate } = payload;
+  let rows = top.slice(0, limit);
+  if (!vip) {
+    rows = rows.map((r, i) => (i < 3 ? r : {
+      ...r,
+      symbol: '••••',
+      name: '••••',
+      display: { long: '••••', short: '••••', total: '••••', net: '••••' },
+      judgment: null,
+    }));
+  }
+  return res.json({
+    meta: {
+      vip,
+      vipRequired: VIP_REQUIRED,
+      locked: !vip,
+      windowMin: Math.round(LIQ_WINDOW_MS / 60000),
+      pollMs: LIQ_POLL_MS,
+      tracked: liqStore.size,
+      updatedAt: Date.now(),
+      dataSource,
+    },
+    liquidation: aggregate,
+    rows,
+  });
+});
+
+app.get('/api/v1/liquidations/:symbol', async (req, res) => {
+  const meta = findMeta(req.params.symbol);
+  const symbol = meta ? meta.symbol : String(req.params.symbol || '').toUpperCase();
+  const row = market.get(symbol);
+  if (!row) return res.status(404).json({ error: '未找到该合约' });
+  const summary = await ensureLiquidation(symbol, { force: true }).catch(() => null);
+  return res.json({
+    meta: {
+      generatedAt: Date.now(),
+      windowMin: Math.round(LIQ_WINDOW_MS / 60000),
+      dataSource,
+    },
+    symbol,
+    liquidation: summary || row.liquidation || summarizeLiquidations([], {}),
+    judgment: buildJudgmentForRow(row),
+    latestAnomaly: anomalies.find((a) => a.symbol === symbol && a.eventKind === 'oi') || null,
   });
 });
 
@@ -3079,6 +3455,8 @@ app.get('/api/v1/anomalies', (req, res) => {
       lastLine: '近5分钟  ••••••',
       chips: {},
       name: '••••',
+      judgment: null,
+      liquidation: null,
     };
   });
   return res.json({
@@ -3131,8 +3509,157 @@ app.get('/api/v1/overview', (req, res) => {
     payload.intensityList = (payload.intensityList || []).map((r, i) =>
       i < 2 ? r : { ...r, symbol: '••••', flow: '••', intensity: '••' },
     );
+    if (payload.liquidations) {
+      payload.liquidations = { ...payload.liquidations, top: [] };
+    }
+    if (payload.signalStats) {
+      payload.signalStats = { ...payload.signalStats, rows: [] };
+    }
   }
   return res.json({ overview: payload });
+});
+
+const BACKTEST_JUDGMENT_DIR = path.join(__dirname, '..', '..', 'backtest-results', 'judgment');
+let judgmentBacktestCache = { key: '', payload: null };
+
+function readJsonFile(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (_err) {
+    return null;
+  }
+}
+
+function slimBacktestRun(run) {
+  if (!run || !run.full) return null;
+  const f = run.full;
+  return {
+    label: run.label || f.label,
+    trades: f.trades,
+    winRate: f.winRate,
+    stopRate: f.stopRate,
+    targetRate: f.targetRate,
+    avgR: f.avgR,
+    totalR: f.totalR,
+    maxDdR: f.maxDdR,
+    tStat: f.tStat,
+    avgBarsHeld: f.avgBarsHeld,
+    windows: (run.windows || []).map((w) => ({
+      label: w.label, trades: w.trades, winRate: w.winRate, avgR: w.avgR,
+    })),
+    periods: (run.periods || []).map((p) => ({
+      label: p.label, trades: p.trades, winRate: p.winRate, avgR: p.avgR,
+    })),
+    quadrants: (run.byQuadrant || []).map((q) => ({
+      key: q.label, trades: q.trades, winRate: q.winRate, avgR: q.avgR, tStat: q.tStat,
+    })),
+  };
+}
+
+function slimOverlayRow(row) {
+  if (!row) return null;
+  return {
+    tag: row.tag,
+    label: row.label,
+    trades: row.trades,
+    winRateT1: row.winRateT1,
+    stopRate: row.stopRate,
+    avgNetR: row.avgNetR,
+    periods: (row.periods || []).map((p) => ({ label: p.label, trades: p.trades, avgNetR: p.avgNetR })),
+    windows: (row.windows || []).map((w) => ({ label: w.label, trades: w.trades, avgNetR: w.avgNetR })),
+  };
+}
+
+function buildJudgmentBacktest() {
+  const strategyFile = path.join(BACKTEST_JUDGMENT_DIR, 'judgment-strategy.json');
+  const overlayFile = path.join(BACKTEST_JUDGMENT_DIR, 'judgment-overlay.json');
+  if (!fs.existsSync(strategyFile)) {
+    return {
+      available: false,
+      note: '还没有回测结果。先运行 npm run backtest:judgment 生成 backtest-results/judgment/judgment-strategy.json。',
+    };
+  }
+  const key = `${fs.statSync(strategyFile).mtimeMs}:${fs.existsSync(overlayFile) ? fs.statSync(overlayFile).mtimeMs : 0}`;
+  if (judgmentBacktestCache.key === key) return judgmentBacktestCache.payload;
+
+  const strategy = readJsonFile(strategyFile);
+  if (!strategy) return { available: false, note: '回测结果文件无法解析，请重新运行 npm run backtest:judgment。' };
+  const overlay = readJsonFile(overlayFile);
+  const manifest = readJsonFile(path.join(__dirname, '..', '..', 'backtest-cache', 'manifest.json'));
+
+  const delayed = strategy.strategies || {};
+  const immediate = strategy.immediate?.strategies || {};
+  const pickDelayed = (tag) => (delayed[tag] ? { tag, ...slimBacktestRun(delayed[tag]) } : null);
+  const pickImmediate = (tag) => (immediate[tag] ? { tag, ...slimBacktestRun(immediate[tag]) } : null);
+
+  const delay = Object.entries(strategy.delaySensitivity || {})
+    .map(([bars, v]) => ({
+      bars: Number(bars),
+      minutes: Number(bars) * 5,
+      continuation: v.continuation
+        ? { trades: v.continuation.trades, winRate: v.continuation.winRate, avgR: v.continuation.avgR }
+        : null,
+      reversal: v.reversal
+        ? { trades: v.reversal.trades, winRate: v.reversal.winRate, avgR: v.reversal.avgR }
+        : null,
+    }))
+    .sort((a, b) => a.bars - b.bars);
+
+  const overlayProfiles = Object.entries(overlay?.profiles || {}).map(([profile, rows]) => {
+    const byTag = (tag) => slimOverlayRow(rows.find((r) => r.tag === tag));
+    const revTrades = rows
+      .filter((r) => r.tag === 'rev_aligned' || r.tag === 'rev_contrary')
+      .reduce((n, r) => n + r.trades, 0);
+    return {
+      profile,
+      revTrades,
+      rows: [byTag('all'), byTag('all_aligned'), byTag('neutral')].filter(Boolean),
+    };
+  });
+
+  const payload = {
+    available: true,
+    generatedAt: new Date(fs.statSync(strategyFile).mtimeMs).toISOString(),
+    period: strategy.meta?.period || '',
+    source: 'backtest-results/judgment',
+    dataQuality: strategy.meta?.dataQuality || 'oi-only',
+    universe: {
+      events: strategy.funnel?.events || 0,
+      decisions: strategy.funnel?.decisions || 0,
+      symbols: manifest?.symbols?.length || 51,
+      types: strategy.funnel?.types || {},
+      immediateTypes: strategy.immediate?.meta?.types || {},
+    },
+    params: {
+      entry: strategy.meta?.entry || '',
+      stop: strategy.meta?.stop || '',
+      target: strategy.meta?.target || '',
+      hold: strategy.meta?.hold || '',
+      cost: strategy.meta?.cost || '',
+    },
+    delayed: [pickDelayed('cont_all'), pickDelayed('rev_all'), pickDelayed('quadrant_oi_direction'), pickDelayed('fade_opposed_quadrant')].filter(Boolean),
+    immediate: ['quadrant_oi_direction', 'cont_same_quadrant', 'fade_opposed_quadrant', 'cont_opposed_quadrant', 'cont_all', 'fade_judgment']
+      .map(pickImmediate).filter(Boolean),
+    baseline: slimBacktestRun(strategy.baselineS1),
+    delay,
+    overlay: overlayProfiles,
+    limitations: [
+      strategy.meta?.limitation || '历史归档无资金费率与逐笔强平。',
+      '反转判定历史样本仅 17 笔（延后 15 分钟口径），不足以验证强平驱动的反转分支。',
+      '总R/回撤为固定 1 倍风险的事件级 R 累加，不等于实盘资金曲线；未计入容量、滑点突变与爆仓风险。',
+      '回测区间仅 2026-08-24 ～ 2026-11-22 一段 91 天行情。',
+    ],
+  };
+  judgmentBacktestCache = { key, payload };
+  return payload;
+}
+
+app.get('/api/v1/backtest/judgment', (_req, res) => {
+  try {
+    return res.json(buildJudgmentBacktest());
+  } catch (err) {
+    return res.status(500).json({ available: false, error: err.message });
+  }
 });
 
 app.get('/api/v1/rankings', (req, res) => {

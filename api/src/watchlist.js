@@ -1,5 +1,7 @@
 'use strict';
 
+const { judgeOiSignal } = require('./signals');
+
 /*
  * 异动后观察引擎
  * -----------------
@@ -523,6 +525,20 @@ function analyze(entry, row, btcRow, bars, now, strategy = DEFAULT_STRATEGY) {
     resonance: mtfResonance,
   };
 
+  const liquidation = row && row.liquidation && row.liquidation.available ? row.liquidation : null;
+  const judgment = judgeOiSignal({
+    oiPct: impulseOiPct,
+    pricePct: priceSinceDetectPct,
+    priceSinceDetectPct,
+    oiRetentionPct: retention,
+    funding,
+    vwapDistancePct,
+    trend15: tf15.trend,
+    trend1h: tf1h.trend,
+    quadrant,
+    liquidation,
+  });
+
   // 评分：0–100，只用于排序与“值不值得继续看”，不是胜率
   const parts = {};
   parts.impulse = clamp(Math.abs(num(entry.impulse.oiPct, 0)) / 8, 0, 1) * 15
@@ -566,6 +582,19 @@ function analyze(entry, row, btcRow, bars, now, strategy = DEFAULT_STRATEGY) {
     `BTC 15m ${fmtPct(btc15mPct)}`,
     `信号 bar 上影 ${(upperWickPct * 100).toFixed(0)}% / 下影 ${(lowerWickPct * 100).toFixed(0)}%，量比 ${barVolumeRatio.toFixed(2)}x，15m ${tf15.trend} / 1h ${tf1h.trend}`,
   ];
+  reasons.push(
+    `延续/反转判定：${judgment.label}（${judgment.confidence}%）`
+    + (judgment.reasons[0] ? ` · ${judgment.reasons[0]}` : ''),
+  );
+
+  const biasDir = bias === 'long' ? 'up' : bias === 'short' ? 'down' : null;
+  if (judgment.type === 'reversal'
+    && biasDir
+    && judgment.direction !== 'none'
+    && judgment.direction !== biasDir
+    && judgment.confidence >= 55) {
+    warnings.push(`延续/反转判定：${judgment.label}，与当前${bias === 'long' ? '偏多' : '偏空'}方向相反`);
+  }
 
   const impulseLow = num(entry.refs.impulseLow, boxLow);
   const impulseHigh = num(entry.refs.impulseHigh, boxHigh);
@@ -635,6 +664,22 @@ function analyze(entry, row, btcRow, bars, now, strategy = DEFAULT_STRATEGY) {
     score,
     grade,
     scoreParts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, round(v, 1)])),
+    judgment,
+    liquidation: liquidation ? {
+      available: true,
+      windowMin: liquidation.windowMin,
+      longUsd: liquidation.longUsd,
+      shortUsd: liquidation.shortUsd,
+      totalUsd: liquidation.totalUsd,
+      netUsd: liquidation.netUsd,
+      longSharePct: liquidation.longSharePct,
+      shortSharePct: liquidation.shortSharePct,
+      dominantSide: liquidation.dominantSide,
+      burstRatio: liquidation.burstRatio,
+      recent5m: liquidation.recent5m,
+      display: liquidation.display,
+      note: liquidation.note,
+    } : null,
     plan: { long: longPlan, short: shortPlan, activeSide },
     reasons,
     warnings,
@@ -1022,6 +1067,8 @@ function createWatchlist({ ttlMs = 6 * 60 * 60 * 1000, maxEntries = 80, maxEvent
           target2: plan.target2,
           volumeRatio: a.volumeRatio,
           morphology: a.morphology,
+          judgment: a.judgment || null,
+          liquidation: a.liquidation || null,
         };
       }
       if (d.outcome) entry.outcome = d.outcome;
@@ -1068,6 +1115,8 @@ function createWatchlist({ ttlMs = 6 * 60 * 60 * 1000, maxEntries = 80, maxEvent
       biasLabel: a.biasLabel || '方向待定',
       score: a.score || 0,
       grade: a.grade || 'C',
+      judgment: a.judgment || null,
+      liquidation: a.liquidation || null,
       metrics: {
         price: a.price || entry.impulse.priceAtDetect,
         priceSinceDetectPct: a.priceSinceDetectPct || 0,
@@ -1226,6 +1275,8 @@ module.exports = {
   buildPlan,
   atrFromBars,
   vwapOf,
+  aggregateTf,
+  tfTrend,
   fmtUsd,
   fmtPct,
 };

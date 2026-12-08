@@ -8,6 +8,7 @@ const DEMO_PASSWORD = '';
 const TABS = [
   { id: 'radar', label: '雷达' },
   { id: 'watch', label: '观察池' },
+  { id: 'strategy', label: '策略' },
   { id: 'global', label: '全球' },
   { id: 'macro', label: '宏观' },
   { id: 'fund', label: '资金' },
@@ -54,6 +55,46 @@ function formatChange(value) {
   if (value == null) return '••••';
   const sign = value > 0 ? '+' : '';
   return `${sign}${value.toFixed(2)}%`;
+}
+
+function fmtUsd(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(1)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+function signalClass(judgment) {
+  if (judgment?.type === 'continuation') return 'cont';
+  if (judgment?.type === 'reversal') return 'rev';
+  return 'neutral';
+}
+
+const QUADRANT_TEXT = {
+  oi_up_price_up: 'OI↑价↑',
+  oi_up_price_down: 'OI↑价↓',
+  oi_down_price_up: 'OI↓价↑',
+  oi_down_price_down: 'OI↓价↓',
+  flat: 'OI/价格未分化',
+};
+
+function LiqMini({ liq }) {
+  if (!liq) {
+    return <div className="liq-mini"><span className="liq-na">强平数据暂缺</span></div>;
+  }
+  const d = liq.display || {};
+  return (
+    <div className="liq-mini" title={liq.note || ''}>
+      <span>强平1h</span>
+      <b className="liq-long-txt">多 {d.long ?? fmtUsd(liq.longUsd)}</b>
+      <b className="liq-short-txt">空 {d.short ?? fmtUsd(liq.shortUsd)}</b>
+      {Number(liq.burstRatio) >= 3 ? <span className="liq-burst">骤增 {liq.burstRatio}x</span> : null}
+    </div>
+  );
 }
 
 function signedPct(value, digits = 2) {
@@ -216,6 +257,13 @@ function AnomalyCol({ anomalies, meta, q, setQ, kind, setKind, showLock, onLogin
               <span className={`event ${a.side}`}>{a.eventLabel}</span>
             </div>
             <div className={`last-line ${a.side === 'up' ? 'up' : a.side === 'down' ? 'down' : ''}`}>{a.lastLine}</div>
+            {a.judgment && !a.locked ? (
+              <div className={`signal-line ${signalClass(a.judgment)}`}>
+                <b>{a.judgment.label}</b> · {a.judgment.confidence}%
+                <span className="playbook"> · {a.judgment.playbook}</span>
+              </div>
+            ) : null}
+            {a.liquidation && !a.locked ? <LiqMini liq={a.liquidation} /> : null}
             <ChipRow chips={a.chips} />
           </article>
         ))}
@@ -313,6 +361,9 @@ function FlowList({ title, rows, mode }) {
 function OverviewCol({ overview }) {
   const o = overview || {};
   const rows = o.marketRows || [];
+  const liq = o.liquidations || null;
+  const sig = o.signalStats || null;
+  const recent5m = liq?.recent5m || {};
   return (
     <section className="col col-right">
       <div className="col-head">
@@ -322,6 +373,63 @@ function OverviewCol({ overview }) {
       <div className="scroll">
         <FlowList title="资金共振" rows={o.confluenceList} mode="confluence" />
         <FlowList title="流向强度" rows={o.forceList || o.intensityList} mode="intensity" />
+        {liq ? (
+          <div className="rail-block">
+            <div className="rb-head">公开强平 · 近{liq.windowMin || 60}分钟</div>
+            <div className="overview-liq">
+              <div className="liq-stat">
+                <span>多爆</span>
+                <b className="down">{liq.display?.long || fmtUsd(liq.longUsd)}</b>
+                <i>占 {liq.longSharePct ?? 0}%</i>
+              </div>
+              <div className="liq-stat">
+                <span>空爆</span>
+                <b className="up">{liq.display?.short || fmtUsd(liq.shortUsd)}</b>
+                <i>占 {liq.shortSharePct ?? 0}%</i>
+              </div>
+              <div className="liq-stat">
+                <span>净压力</span>
+                <b className={(liq.netUsd || 0) >= 0 ? 'up' : 'down'}>{liq.display?.net || fmtUsd(liq.netUsd)}</b>
+                <i>空爆 − 多爆</i>
+              </div>
+              <div className="liq-stat">
+                <span>近5分钟</span>
+                <b>{fmtUsd((recent5m.longUsd || 0) + (recent5m.shortUsd || 0))}</b>
+                <i>多 {fmtUsd(recent5m.longUsd)} / 空 {fmtUsd(recent5m.shortUsd)}</i>
+              </div>
+            </div>
+            {(liq.top || []).slice(0, 4).map((r) => (
+              <div key={r.symbol} className="rail-row">
+                <span className="rank">{r.rank}</span>
+                <TickerLink symbol={r.symbol} />
+                <span className="boards-n">{r.display?.total || fmtUsd(r.totalUsd)}</span>
+                <span className={`flow-pill ${r.dominantSide === 'long' ? 'out' : r.dominantSide === 'short' ? 'in' : 'mix'}`}>
+                  {r.dominantSide === 'long' ? '多爆' : r.dominantSide === 'short' ? '空爆' : '均衡'}
+                </span>
+              </div>
+            ))}
+            {!liq.available ? <div className="empty" style={{ padding: 10 }}>{liq.note || '暂无公开强平数据'}</div> : null}
+          </div>
+        ) : null}
+        {sig ? (
+          <div className="rail-block">
+            <div className="rb-head">延续 / 反转 · OI 异动</div>
+            <div className="overview-signal">
+              <span className="signal-badge continuation">延续 <b>{sig.continuation || 0}</b></span>
+              <span className="signal-badge reversal">反转 <b>{sig.reversal || 0}</b></span>
+              <span className="signal-badge neutral">待确认 <b>{sig.neutral || 0}</b></span>
+            </div>
+            {(sig.rows || []).slice(0, 5).map((r, i) => (
+              <div key={`${r.symbol}-${r.ts}-${i}`} className="rail-row">
+                <span className="rank">{i + 1}</span>
+                <TickerLink symbol={r.symbol} />
+                <span className="boards-n">{r.label}</span>
+                <span className={`signal-badge ${r.type}`}>{r.confidence}%</span>
+              </div>
+            ))}
+            {!sig.rows?.length ? <div className="empty" style={{ padding: 10 }}>暂无可判断的 OI 异动</div> : null}
+          </div>
+        ) : null}
         <div className="rail-block">
           <div className="rb-head">市场概览</div>
           {rows.map((r) => (
@@ -386,6 +494,13 @@ function WatchCard({ entry, active, onSelect }) {
         <span>T1 <b>{formatPrice(p.target1)}</b></span>
         <span className="muted">RR {p.rr || 1.5}</span>
       </div>
+      {entry.judgment ? (
+        <div className={`signal-line ${signalClass(entry.judgment)}`}>
+          <b>{entry.judgment.label}</b> · {entry.judgment.confidence}%
+          <span className="playbook"> · {QUADRANT_TEXT[entry.judgment.quadrant] || entry.judgment.quadrantLabel} · {entry.judgment.playbook}</span>
+        </div>
+      ) : null}
+      <LiqMini liq={entry.liquidation} />
       <div className="watch-tags">
         <span>量比 {m.volumeRatio}x</span>
         <span>FR {m.fundingDisplay}</span>
@@ -451,6 +566,37 @@ function WatchDetail({ entry, nowTs, onDismiss, dismissBusy }) {
         </div>
       ) : null}
 
+      {entry.judgment ? (
+        <div className={`wd-signal ${entry.judgment.type}`}>
+          <div className="wd-signal-head">
+            <b>{entry.judgment.label}</b>
+            <span className={`signal-badge ${entry.judgment.type}`}>{entry.judgment.type === 'continuation' ? '延续' : entry.judgment.type === 'reversal' ? '反转' : '待确认'}</span>
+            <span className="score">延续 {entry.judgment.continuationScore} / 反转 {entry.judgment.reversalScore}</span>
+            <span className="conf">{entry.judgment.confidence}%</span>
+          </div>
+          <div className="wd-signal-meta">
+            {QUADRANT_TEXT[entry.judgment.quadrant] || entry.judgment.quadrantLabel}
+            {' · '}强平主导 {entry.judgment.liquidationSide === 'long' ? '多爆' : entry.judgment.liquidationSide === 'short' ? '空爆' : '—'}
+            {' · '}{entry.judgment.dataQuality === 'liq+oi' ? 'OI+强平' : '仅 OI（置信度封顶）'}
+          </div>
+          <div className="signal-bar" aria-hidden>
+            <span className="cont-fill" style={{ width: `${Math.round((entry.judgment.continuationScore / Math.max(entry.judgment.continuationScore + entry.judgment.reversalScore, 1)) * 100)}%` }} />
+            <span className="rev-fill" style={{ width: `${Math.round((entry.judgment.reversalScore / Math.max(entry.judgment.continuationScore + entry.judgment.reversalScore, 1)) * 100)}%` }} />
+          </div>
+          <div className="playbook">执行：{entry.judgment.playbook}</div>
+          {(entry.judgment.reasons || []).length ? (
+            <ul className="wd-list">
+              {entry.judgment.reasons.slice(0, 3).map((r) => <li key={r}>{r}</li>)}
+            </ul>
+          ) : null}
+          {(entry.judgment.risks || []).length ? (
+            <ul className="wd-list warn">
+              {entry.judgment.risks.slice(0, 3).map((r) => <li key={r}>{r}</li>)}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="wd-metrics">
         <div className="wd-metric"><span>现价</span><b>{formatPrice(m.price)}</b><i className={m.priceSinceDetectPct >= 0 ? 'up' : 'down'}>{signedPct(m.priceSinceDetectPct)}</i></div>
         <div className="wd-metric"><span>OI 保留</span><b>{m.oiRetentionPct}%</b><i>侦测后 {signedPct(m.oiSinceDetectPct)}</i></div>
@@ -462,6 +608,10 @@ function WatchDetail({ entry, nowTs, onDismiss, dismissBusy }) {
         <div className="wd-metric"><span>ATR</span><b>{m.atrPct}%</b><i>5m · 止损基准</i></div>
         <div className="wd-metric"><span>VWAP</span><b>{formatPrice(m.vwap)}</b><i>现价偏离 {signedPct(m.vwapDistancePct)}</i></div>
         <div className="wd-metric"><span>24h 成交额</span><b>{m.quoteVolumeDisplay}</b><i>BTC 15m {signedPct(m.btc15mPct)}</i></div>
+        <div className="wd-metric"><span>多爆 1h</span><b className="down">{entry.liquidation?.display?.long || fmtUsd(entry.liquidation?.longUsd)}</b><i>{entry.liquidation ? `占 ${entry.liquidation.longSharePct}%` : '数据暂缺'}</i></div>
+        <div className="wd-metric"><span>空爆 1h</span><b className="up">{entry.liquidation?.display?.short || fmtUsd(entry.liquidation?.shortUsd)}</b><i>{entry.liquidation ? `占 ${entry.liquidation.shortSharePct}%` : '数据暂缺'}</i></div>
+        <div className="wd-metric"><span>强平净压</span><b className={(entry.liquidation?.netUsd || 0) >= 0 ? 'up' : 'down'}>{entry.liquidation?.display?.net || fmtUsd(entry.liquidation?.netUsd)}</b><i>空爆 − 多爆</i></div>
+        <div className="wd-metric"><span>5m 骤增</span><b>{entry.liquidation ? `${entry.liquidation.burstRatio}x` : '—'}</b><i>{entry.liquidation?.recent5m ? `近5m ${fmtUsd((entry.liquidation.recent5m.longUsd || 0) + (entry.liquidation.recent5m.shortUsd || 0))}` : '无数据'}</i></div>
       </div>
 
       <div className="wd-section">
@@ -587,15 +737,345 @@ function WatchView({ entries, meta, err, loaded, stage, setStage, q, setQ, selec
   );
 }
 
-export default function HomePage() {
-  const initialTab = useMemo(() => {
-    if (typeof window === 'undefined') return 'radar';
-    const sp = new URLSearchParams(window.location.search);
-    const t = sp.get('tab');
-    return TABS.some((x) => x.id === t) ? t : 'radar';
-  }, []);
+const BT_QUADRANTS = [
+  { key: 'oi_up_price_up', oi: '↑', px: '↑', action: '做多', side: 'long', note: '增仓推动', divergent: false },
+  { key: 'oi_up_price_down', oi: '↑', px: '↓', action: '做多', side: 'long', note: '增仓吸收', divergent: true },
+  { key: 'oi_down_price_up', oi: '↓', px: '↑', action: '做空', side: 'short', note: '空头回补', divergent: true },
+  { key: 'oi_down_price_down', oi: '↓', px: '↓', action: '做空', side: 'short', note: '减仓下跌', divergent: false },
+];
 
-  const [tab, setTab] = useState(initialTab);
+const BT_IM_ROWS = [
+  { tag: 'quadrant_oi_direction', label: '四象限统一按 OI 方向', tone: 'lead' },
+  { tag: 'cont_same_quadrant', label: '同向象限：OI↑价↑多 / OI↓价↓空', tone: 'good' },
+  { tag: 'fade_opposed_quadrant', label: '背离象限：OI↑价↓多 / OI↓价↑空', tone: 'good' },
+  { tag: 'cont_opposed_quadrant', label: '背离象限仍按判定方向（反例）', tone: 'bad' },
+  { tag: 'cont_all', label: '判定方向（延续，全部）', tone: '' },
+  { tag: 'fade_judgment', label: '反向跟随判定（安慰剂）', tone: 'bad' },
+];
+
+const BT_PROFILE_TEXT = { baseline: '基线', optimized: '优化档', volume: '量能档' };
+const BT_FILTER_TEXT = { all: '全部触发', all_aligned: '判定一致', neutral: 'neutral' };
+
+function btWin(v) {
+  return v == null || !Number.isFinite(Number(v)) ? '—' : `${(Number(v) * 100).toFixed(1)}%`;
+}
+
+function btR(v, digits = 2) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  if (Math.abs(n) < 0.5 * 10 ** -digits) return `${(0).toFixed(digits)}R`;
+  return `${n > 0 ? '+' : ''}${n.toFixed(digits)}R`;
+}
+
+function btInt(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toLocaleString('en-US') : '—';
+}
+
+function btPeriod(run, label) {
+  return (run?.periods || []).find((p) => p.label === label)?.avgR;
+}
+
+function btWindowText(run) {
+  const ws = run?.windows || [];
+  return ws.length ? ws.map((w) => btR(w.avgR)).join(' / ') : '—';
+}
+
+function btSignClass(v) {
+  const n = Number(v);
+  return n > 0 ? 'up' : n < 0 ? 'down' : '';
+}
+
+function StrategyView({ data, err, loading, onReload }) {
+  if (loading) {
+    return (
+      <div className="simple-main">
+        <div className="bt-loading">加载回测结果…</div>
+      </div>
+    );
+  }
+  if (err) {
+    return (
+      <div className="simple-main">
+        <div className="bt-error">
+          <h2>回测数据加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="bt-retry" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <div className="simple-main">
+        <div className="empty">
+          <h2>暂无回测结果</h2>
+          <p>{data.note || '先运行回测脚本，再刷新这个页面。'}</p>
+          <button type="button" className="bt-retry" onClick={onReload}>重新加载</button>
+        </div>
+      </div>
+    );
+  }
+
+  const lead = (data.immediate || []).find((s) => s.tag === 'quadrant_oi_direction');
+  const quadStats = Object.fromEntries((lead?.quadrants || []).map((q) => [q.key, q]));
+  const immediateByTag = Object.fromEntries((data.immediate || []).map((s) => [s.tag, s]));
+
+  return (
+    <div className="simple-main bt-page">
+      <section className="bt-hero">
+        <div>
+          <div className="bt-eyebrow">策略评估 / OI 异动判定</div>
+          <h1>方向只看 OI，价格只用来分类</h1>
+          <p className="bt-sub">
+            5m OI 异动当根收盘判定，下一根开盘入场。OI 增加做多、OI 减少做空；OI 与价格背离时按吸收/回补处理，
+            而不是顺着价格追延续。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">{data.period}</span>
+            <span className="bt-tag">异动 {btInt(data.universe?.events)}</span>
+            <span className="bt-tag">币种 {data.universe?.symbols}</span>
+            <span className="bt-tag warn">数据 {data.dataQuality}</span>
+            <span className="bt-tag">{data.params?.stop} 止损 · {data.params?.target} 止盈 · {data.params?.hold}</span>
+          </div>
+        </div>
+        <aside className="bt-verdict">
+          <div className="bt-eyebrow">结论</div>
+          <div className="bt-verdict-title">候选规则，不是上线结论</div>
+          <ul>
+            <li>训练 / 验证 / 三段窗口方向一致</li>
+            <li>但只有 OI 数据，缺资金费率与逐笔强平</li>
+            <li>接到观察池触发上过滤，没有增益</li>
+          </ul>
+        </aside>
+      </section>
+
+      <div className="bt-kpis">
+        {[
+          ['交易笔数', btInt(lead?.trades), ''],
+          ['胜率', btWin(lead?.winRate), ''],
+          ['平均 R', btR(lead?.avgR), btSignClass(lead?.avgR)],
+          ['总 R', btR(lead?.totalR, 0), btSignClass(lead?.totalR)],
+          ['最大回撤', lead ? `${Number(lead.maxDdR).toFixed(1)}R` : '—', 'down'],
+          ['t 值', lead && Number.isFinite(Number(lead.tStat)) ? Number(lead.tStat).toFixed(1) : '—', ''],
+        ].map(([label, value, cls]) => (
+          <div className="stat-card bt-kpi" key={label}>
+            <div className="label">{label}</div>
+            <div className={`stat-val ${cls}`}>{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>四象限动作表</h2>
+          <span>同向延续，背离反转；多空只看 OI 变化</span>
+        </div>
+        <div className="bt-quad-grid">
+          {BT_QUADRANTS.map((q) => {
+            const s = quadStats[q.key];
+            return (
+              <div key={q.key} className={`bt-quad ${q.side === 'long' ? 'is-long' : 'is-short'} ${q.divergent ? 'is-divergent' : ''}`}>
+                <div className="bt-quad-top">
+                  <span className="bt-quad-name">OI {q.oi} <i>/</i> 价 {q.px}</span>
+                  <span className={`bt-action ${q.side}`}>{q.action}</span>
+                </div>
+                <div className="bt-quad-note">
+                  {q.note}{q.divergent ? <b className="warn"> · 背离</b> : null}
+                </div>
+                <div className="bt-quad-stats">
+                  <span>n {btInt(s?.trades)}</span>
+                  <span>胜率 {btWin(s?.winRate)}</span>
+                  <span className={btSignClass(s?.avgR)}>{btR(s?.avgR)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>即时判定 · 分规则对比</h2>
+          <span>异动当根收盘判定；胜率 = 净R &gt; 0</span>
+        </div>
+        <div className="bt-table-wrap">
+          <table className="coin-table bt-table">
+            <thead>
+              <tr>
+                <th>规则</th>
+                <th className="num">笔数</th>
+                <th className="num">胜率</th>
+                <th className="num">平均R</th>
+                <th className="num">总R</th>
+                <th className="num">回撤</th>
+                <th className="num">t</th>
+                <th className="num">训练 45d</th>
+                <th className="num">验证 46d</th>
+                <th className="num">w1 / w2 / w3</th>
+              </tr>
+            </thead>
+            <tbody>
+              {BT_IM_ROWS.map((row) => {
+                const s = immediateByTag[row.tag];
+                if (!s) return null;
+                return (
+                  <tr key={row.tag} className={row.tone ? `bt-row-${row.tone}` : ''}>
+                    <td>
+                      {row.label}
+                      {row.tone === 'lead' ? <span className="bt-tag lead">候选</span> : null}
+                    </td>
+                    <td className="num">{btInt(s.trades)}</td>
+                    <td className="num">{btWin(s.winRate)}</td>
+                    <td className={`num ${btSignClass(s.avgR)}`}>{btR(s.avgR)}</td>
+                    <td className={`num ${btSignClass(s.totalR)}`}>{btR(s.totalR)}</td>
+                    <td className="num down">{Number(s.maxDdR).toFixed(1)}R</td>
+                    <td className="num">{Number(s.tStat).toFixed(1)}</td>
+                    <td className={`num ${btSignClass(btPeriod(s, 'train-45d'))}`}>{btR(btPeriod(s, 'train-45d'))}</td>
+                    <td className={`num ${btSignClass(btPeriod(s, 'test-46d'))}`}>{btR(btPeriod(s, 'test-46d'))}</td>
+                    <td className="num bt-windows">{btWindowText(s)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {data.baseline ? (
+          <p className="bt-footnote">
+            对照基线 {data.baseline.label}：{btInt(data.baseline.trades)} 笔 · 胜率 {btWin(data.baseline.winRate)} ·
+            平均 {btR(data.baseline.avgR)} · 回撤 {Number(data.baseline.maxDdR).toFixed(1)}R ·
+            t {Number(data.baseline.tStat).toFixed(1)}。本规则与 S1 同方向，只是去掉了 T2/T3 过滤：
+            样本更多，但平均 R 略低，没有产生新的方向优势。
+          </p>
+        ) : null}
+      </section>
+
+      <div className="bt-two">
+        <section className="bt-block">
+          <div className="bt-sec-head">
+            <h2>晚 15 分钟再做</h2>
+            <span>预注册口径，优势消失</span>
+          </div>
+          <table className="coin-table bt-table">
+            <thead>
+              <tr>
+                <th>规则</th>
+                <th className="num">笔数</th>
+                <th className="num">胜率</th>
+                <th className="num">平均R</th>
+                <th className="num">t</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data.delayed || []).map((s) => (
+                <tr key={s.tag}>
+                  <td>{s.label}</td>
+                  <td className="num">{btInt(s.trades)}</td>
+                  <td className="num">{btWin(s.winRate)}</td>
+                  <td className={`num ${btSignClass(s.avgR)}`}>{btR(s.avgR)}</td>
+                  <td className="num">{Number(s.tStat).toFixed(1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        <section className="bt-block">
+          <div className="bt-sec-head">
+            <h2>判定时点敏感性</h2>
+            <span>越晚判定，延续越差</span>
+          </div>
+          <table className="coin-table bt-table">
+            <thead>
+              <tr>
+                <th>等待</th>
+                <th className="num">延续 n</th>
+                <th className="num">延续 平均R</th>
+                <th className="num">反转 n</th>
+                <th className="num">反转 平均R</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data.delay || []).map((d) => (
+                <tr key={d.bars}>
+                  <td>{d.minutes} 分钟</td>
+                  <td className="num">{btInt(d.continuation?.trades)}</td>
+                  <td className={`num ${btSignClass(d.continuation?.avgR)}`}>{btR(d.continuation?.avgR)}</td>
+                  <td className="num">{btInt(d.reversal?.trades)}</td>
+                  <td className={`num ${btSignClass(d.reversal?.avgR)}`}>{btR(d.reversal?.avgR)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      </div>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>判定作为观察池过滤器</h2>
+          <span>沿用原有箱体触发，只加判定过滤</span>
+        </div>
+        <div className="bt-table-wrap">
+          <table className="coin-table bt-table">
+            <thead>
+              <tr>
+                <th>档位</th>
+                <th>过滤</th>
+                <th className="num">笔数</th>
+                <th className="num">T1 胜率</th>
+                <th className="num">平均R</th>
+                <th className="num">训练 45d</th>
+                <th className="num">验证 46d</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(data.overlay || []).flatMap((p) => p.rows.map((r, i) => (
+                <tr key={`${p.profile}-${r.tag}`}>
+                  {i === 0 ? <td rowSpan={p.rows.length}>{BT_PROFILE_TEXT[p.profile] || p.profile}</td> : null}
+                  <td>{BT_FILTER_TEXT[r.tag] || r.label}</td>
+                  <td className="num">{btInt(r.trades)}</td>
+                  <td className="num">{btWin(r.winRateT1)}</td>
+                  <td className={`num ${btSignClass(r.avgNetR)}`}>{btR(r.avgNetR, 3)}</td>
+                  <td className={`num ${btSignClass((r.periods || []).find((x) => x.label === 'train-45d')?.avgNetR)}`}>
+                    {btR((r.periods || []).find((x) => x.label === 'train-45d')?.avgNetR, 3)}
+                  </td>
+                  <td className={`num ${btSignClass((r.periods || []).find((x) => x.label === 'test-46d')?.avgNetR)}`}>
+                    {btR((r.periods || []).find((x) => x.label === 'test-46d')?.avgNetR, 3)}
+                  </td>
+                </tr>
+              )))}
+            </tbody>
+          </table>
+        </div>
+        <p className="bt-footnote">
+          三个档位在触发时都没有反转判定样本；neutral 的 +0.10～0.13R 在验证段不稳定，不能当过滤器用。
+        </p>
+      </section>
+
+      <section className="bt-block bt-limits">
+        <div className="bt-sec-head">
+          <h2>这批数据不能证明什么</h2>
+          <span>先看边界，再决定是否组合新策略</span>
+        </div>
+        <ul>
+          {(data.limitations || []).map((line) => <li key={line}>{line}</li>)}
+        </ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>
+          静态回测 · 生成于 {data.generatedAt ? new Date(data.generatedAt).toLocaleString('zh-CN') : '—'} ·
+          源 {data.source}
+        </span>
+        <button type="button" className="bt-retry" onClick={onReload}>刷新</button>
+      </div>
+    </div>
+  );
+}
+
+export default function HomePage() {
+  const [tab, setTab] = useState('radar');
   const [email, setEmail] = useState(DEMO_EMAIL);
   const [password, setPassword] = useState(DEMO_PASSWORD);
   const [token, setToken] = useState('');
@@ -603,7 +1083,7 @@ export default function HomePage() {
   const [loginError, setLoginError] = useState('');
   const [vipRequired, setVipRequired] = useState(false);
   const [pollMs, setPollMs] = useState(DEFAULT_POLL_MS);
-  const [nowTs, setNowTs] = useState(Date.now());
+  const [nowTs, setNowTs] = useState(0);
 
   const [q, setQ] = useState('');
   const [kind, setKind] = useState('all');
@@ -618,6 +1098,10 @@ export default function HomePage() {
 
   const [coins, setCoins] = useState([]);
   const [coinsErr, setCoinsErr] = useState('');
+
+  const [backtest, setBacktest] = useState(null);
+  const [backtestErr, setBacktestErr] = useState('');
+  const [backtestLoading, setBacktestLoading] = useState(false);
 
   const [watchStage, setWatchStage] = useState('active');
   const [watchQ, setWatchQ] = useState('');
@@ -635,8 +1119,15 @@ export default function HomePage() {
   );
 
   useEffect(() => {
+    setNowTs(Date.now());
     const id = setInterval(() => setNowTs(Date.now()), 1000);
     return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const t = sp.get('tab');
+    if (t && TABS.some((x) => x.id === t)) setTab(t);
   }, []);
 
   useEffect(() => {
@@ -709,6 +1200,26 @@ export default function HomePage() {
       setAnomErr(err.message || '雷达加载失败');
     }
   }, [authHeader, boardWindow, kind, q]);
+
+  const loadBacktest = useCallback(async () => {
+    setBacktestLoading(true);
+    try {
+      const res = await fetch('/api/v1/backtest/judgment');
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setBacktest(body);
+      setBacktestErr('');
+    } catch (err) {
+      setBacktestErr(err.message || '回测数据加载失败');
+    } finally {
+      setBacktestLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'strategy' || backtest) return;
+    loadBacktest();
+  }, [tab, backtest, loadBacktest]);
 
   useEffect(() => {
     if (tab !== 'radar') return undefined;
@@ -827,7 +1338,7 @@ export default function HomePage() {
         {tab === 'radar' ? (
           <span className="top-live">
             <span className="live"><span className="live-dot" /> 实时</span>
-            <span className="clock-now">{clockFull(nowTs)}</span>
+            <span className="clock-now">{nowTs ? clockFull(nowTs) : '—'}</span>
             <span className="muted">更新于 {anomMeta?.updatedAt ? clock(anomMeta.updatedAt) : '—'}</span>
           </span>
         ) : null}
@@ -880,6 +1391,15 @@ export default function HomePage() {
           nowTs={nowTs}
           onDismiss={handleDismissWatch}
           dismissBusy={dismissBusy}
+        />
+      ) : null}
+
+      {tab === 'strategy' ? (
+        <StrategyView
+          data={backtest}
+          err={backtestErr}
+          loading={backtestLoading && !backtest}
+          onReload={loadBacktest}
         />
       ) : null}
 

@@ -199,18 +199,56 @@ function StatusTag({ status }) {
   return null;
 }
 
+function LiqSummary({ summary }) {
+  if (!summary?.available) return null;
+  return (
+    <div className="liq-summary">
+      <div className="liq-stat">
+        <span>近{summary.windowMin}分钟强平</span>
+        <b>{summary.display.total}</b>
+        <i>{summary.count} 笔 · {(summary.sources || []).join('/') || '公开数据'}</i>
+      </div>
+      <div className="liq-stat">
+        <span>多头清算</span>
+        <b className="down">{summary.display.long}</b>
+        <i>占 {summary.longSharePct}%</i>
+      </div>
+      <div className="liq-stat">
+        <span>空头清算</span>
+        <b className="up">{summary.display.short}</b>
+        <i>占 {summary.shortSharePct}%</i>
+      </div>
+      <div className="liq-stat">
+        <span>净压力</span>
+        <b className={summary.netUsd >= 0 ? 'up' : 'down'}>{summary.display.net}</b>
+        <i>空爆 − 多爆</i>
+      </div>
+      <div className="liq-stat">
+        <span>最近5分钟</span>
+        <b>{summary.recent5m.totalUsd ? `$${Math.round(summary.recent5m.totalUsd).toLocaleString('en-US')}` : '—'}</b>
+        <i>{summary.burstRatio >= 1 ? `骤增 ${summary.burstRatio}x` : '未见骤增'}</i>
+      </div>
+    </div>
+  );
+}
+
 function LiqMap({ map }) {
   const buckets = map?.buckets || [];
+  const summary = map?.summary || null;
   const maxBar = Math.max(1, ...buckets.map((b) => Math.max(b.long || 0, b.short || 0)));
   if (map?.empty || !buckets.length) {
     return (
-      <div className="empty" style={{ padding: 16 }}>
-        {map?.note || '暂无清算数据'}
+      <div>
+        <LiqSummary summary={summary} />
+        <div className="empty" style={{ padding: 16 }}>
+          {map?.note || '暂无清算数据'}
+        </div>
       </div>
     );
   }
   return (
     <div>
+      <LiqSummary summary={summary} />
       <div style={{ display: 'flex', gap: 16, fontWeight: 800, marginBottom: 8, fontSize: 12 }}>
         <span className="down">多头清算 {map.longLiq}</span>
         <span className="up">空头清算 {map.shortLiq}</span>
@@ -228,6 +266,44 @@ function LiqMap({ map }) {
         ))}
       </div>
       <div className="muted" style={{ marginTop: 6, fontSize: 10 }}>{map.note}</div>
+    </div>
+  );
+}
+
+function SignalPanel({ signal }) {
+  if (!signal) return <div className="empty" style={{ padding: 12 }}>判定数据暂无</div>;
+  const cont = Number(signal.continuationScore) || 0;
+  const rev = Number(signal.reversalScore) || 0;
+  const denom = Math.max(cont + rev, 1);
+  const typeText = signal.type === 'continuation' ? '延续' : signal.type === 'reversal' ? '反转' : '待确认';
+  return (
+    <div className="signal-panel">
+      <div className="signal-panel-head">
+        <span className={`signal-badge ${signal.type}`}>{typeText}</span>
+        <b>{signal.label}</b>
+        <span className="conf">置信度 {signal.confidence}%</span>
+      </div>
+      <div className="muted" style={{ fontSize: 10 }}>
+        {signal.quadrantLabel}
+        {' · '}强平主导 {signal.liquidationSide === 'long' ? '多爆（下行压力）' : signal.liquidationSide === 'short' ? '空爆（上行压力）' : '—'}
+        {' · '}{signal.dataQuality === 'liq+oi' ? 'OI + 公开强平' : '仅 OI（缺少强平数据，置信度封顶 64%）'}
+      </div>
+      <div className="signal-bar" aria-hidden>
+        <span className="cont-fill" style={{ width: `${Math.round((cont / denom) * 100)}%` }} />
+        <span className="rev-fill" style={{ width: `${Math.round((rev / denom) * 100)}%` }} />
+      </div>
+      <div className="muted" style={{ fontSize: 9.5 }}>延续分 {cont} · 反转分 {rev}</div>
+      <div className="signal-playbook">执行：{signal.playbook}</div>
+      {(signal.reasons || []).length ? (
+        <ul className="signal-reasons">
+          {signal.reasons.slice(0, 5).map((r) => <li key={r}>{r}</li>)}
+        </ul>
+      ) : null}
+      {(signal.risks || []).length ? (
+        <ul className="signal-reasons warn">
+          {signal.risks.slice(0, 5).map((r) => <li key={r}>{r}</li>)}
+        </ul>
+      ) : null}
     </div>
   );
 }
@@ -325,6 +401,7 @@ export default function CoinDetailPage({ params }) {
                 <h1>{coin.pair || `${coin.symbol}/USDT`}</h1>
                 <span className="tag">{coin.instrument || '永续'}</span>
                 {coin.category ? <span className="tag">{coin.category}</span> : null}
+                {coin.signal ? <span className={`signal-badge ${coin.signal.type}`}>{coin.signal.label} · {coin.signal.confidence}%</span> : null}
                 <StatusTag status="live" />
               </div>
               <div className="coin-compact-price">
@@ -468,6 +545,16 @@ export default function CoinDetailPage({ params }) {
 
               {/* RIGHT */}
               <div className="coin-col right">
+                <section className="coin-panel">
+                  <div className="col-head">
+                    <h2>延续 / 反转判定</h2>
+                    <StatusTag status={coin.signal ? 'live' : 'mixed'} />
+                  </div>
+                  <div className="chart-body">
+                    <SignalPanel signal={coin.signal} />
+                  </div>
+                </section>
+
                 <section className="coin-panel">
                   <div className="col-head">
                     <h2>BINANCE 多空比</h2>

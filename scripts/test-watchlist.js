@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { createWatchlist, VOLUME_STRATEGY, RR_STRATEGY } = require('../api/src/watchlist');
+const { summarizeLiquidations } = require('../api/src/signals');
 
 const MIN = 60 * 1000;
 const NOW = Date.UTC(2026, 10, 23, 8, 0, 0);
@@ -145,6 +146,9 @@ function testHappyPath() {
   assert(e1.plan.long.rr === 1.5 && e1.plan.short.rr === 1.5, 'RR must be 1.5 / 2.5');
   assert(e1.plan.long.trigger > e1.metrics.boxHigh, 'long trigger above box high');
   assert(e1.score > 0 && e1.score <= 100, 'score bounded');
+  assert(e1.judgment && ['continuation', 'reversal', 'neutral'].includes(e1.judgment.type), 'judgment attached');
+  assert.strictEqual(e1.judgment.liqAvailable, false);
+  assert('liquidation' in e1);
   console.log('[happy] after update:', e1.stage, `score=${e1.score}`, `box=${e1.metrics.boxWidthAtr} ATR`);
 
   // 追加放量突破 K 线，并在同一次更新里触发
@@ -242,6 +246,46 @@ function testPersistence() {
   const e = b.get('ALT');
   assert(e && e.symbol === 'ALT');
   console.log('[persistence] restored', restored.restored, e.stage);
+}
+
+function testLiquidationIntegration() {
+  const at = NOW - 30 * MIN;
+  const bars = barsAround({ start: NOW - 150 * MIN, count: 26, base: 1, drift: 0.0005, range: 0.004 });
+  for (let i = 1; i <= 6; i += 1) {
+    bars.push({
+      ts: at + i * 5 * MIN,
+      open: 1.002,
+      close: 1.004,
+      high: 1.006,
+      low: 1.001,
+      quoteVol: 8e5,
+      takerBuyQuote: 5e5,
+    });
+  }
+  const oiSeries = [];
+  for (let i = 0; i < 48; i += 1) {
+    const ts = NOW - 240 * MIN + i * 5 * MIN;
+    oiSeries.push({ ts, oiUsdt: ts >= at ? 55e6 : 50e6 });
+  }
+  const row = rowFor({ bars, oiSeries, price: 1.004 });
+  row.liquidation = summarizeLiquidations([
+    { exchange: 'binance', side: 'short', notional: 900000, price: 1.004, ts: NOW - 8 * MIN },
+    { exchange: 'binance', side: 'long', notional: 100000, price: 1.004, ts: NOW - 12 * MIN },
+    { exchange: 'okx', side: 'short', notional: 150000, price: 1.003, ts: NOW - 2 * MIN },
+  ], { now: NOW });
+  assert(row.liquidation.available);
+  const engine = createWatchlist({ ttlMs: 6 * 60 * MIN });
+  const w = engine.register(anomalyAt(at), row, null, NOW);
+  assert(w);
+  engine.updateAll(new Map([['ALT', row]]), null, NOW);
+  const e = engine.get('ALT');
+  assert(e.judgment, 'judgment should exist');
+  assert.strictEqual(e.judgment.liqAvailable, true);
+  assert.strictEqual(e.judgment.dataQuality, 'liq+oi');
+  assert(e.liquidation && e.liquidation.totalUsd > 0, 'liquidation summary exposed');
+  assert.strictEqual(e.liquidation.dominantSide, 'short');
+  console.log('[liq] judgment', e.judgment.label, `${e.judgment.confidence}%`,
+    'liq total', e.liquidation.display.total);
 }
 
 function testOptimizedProfile() {
@@ -388,6 +432,7 @@ function testRRProfile() {
 
 testLowPricePrecision();
 testHappyPath();
+testLiquidationIntegration();
 testOptimizedProfile();
 testVolumeProfile();
 testRRProfile();
