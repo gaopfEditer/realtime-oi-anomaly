@@ -9,6 +9,8 @@
     "dev:frontend": "cross-env NEXT_PUBLIC_API_URL=http://localhost:3101 npm run dev --prefix frontend",
     "verify": "node scripts/verify.js",
     "test:watch": "node scripts/test-watchlist.js",
+    "test:agent": "node scripts/test-agent.js",
+    "test:agent-llm": "node scripts/test-agent-llm.js",
     "test:signals": "node scripts/test-signals.js",
     "backtest:fetch": "python scripts/backtest/fetch_history.py",
     "backtest:repair": "python scripts/backtest/repair_cache.py",

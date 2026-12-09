@@ -12,7 +12,8 @@ const TABS = [
   { id: 'library', label: '策略库' },
   { id: 'global', label: '资产' },
   { id: 'research', label: '研究' },
-  { id: 'macro', label: '宏观' },
+  { id: 'decision', label: '决策' },
+  { id: 'agent', label: 'Agent' },
   { id: 'fund', label: '资金' },
 ];
 const BOARD_WINDOWS = ['15m', '30m', '1h', '4h', '1d', '3d'];
@@ -2178,6 +2179,1120 @@ function LibraryView({ data, err, loading, busy, onReload }) {
   );
 }
 
+const DC_OUTCOME_TEXT = {
+  pending: '待次日开盘',
+  holding: '持有中',
+  target: '已达目标',
+  stopped: '已止损',
+};
+
+function dcHit(v) {
+  return v == null ? '—' : `${(v * 100).toFixed(1)}%`;
+}
+
+function DecisionView({ data, err, loading, busy, onReload }) {
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">计算市场环境、资产偏置与机会状态…</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>决策看板加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>决策数据不可用</h2>
+          <p>{data.error || '日线历史或策略库不足。'}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+
+  const regime = data.regime;
+  const biases = data.biases || [];
+  const opps = data.opportunities || [];
+  const recent = data.recent || [];
+  const ledger = data.ledger || {};
+  const blocked = data.blocked || [];
+  const counts = data.counts || {};
+  const updated = data.updatedAt ? new Date(data.updatedAt).toISOString().replace('T', ' ').slice(0, 16) : '—';
+
+  return (
+    <div className="simple-main bt-page dc-page">
+      <section className="as-hero dc-hero">
+        <div>
+          <div className="bt-eyebrow">决策层 / GLOBAL MARKET DECISION</div>
+          <h1>市场环境 → 资产偏置 → 机会雷达</h1>
+          <p className="bt-sub">
+            先判断全球风险环境，再给主要资产多空偏置，最后用策略库筛选可关注的机会。
+            方向、机会、入场三个判断分开展示；当前只有日线，触发为收盘确认、次日开盘，4H/1H 与盘中触发未接入。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">{data.window?.from} ~ {data.window?.to}</span>
+            <span className="bt-tag">{biases.length} 个日线资产</span>
+            <span className="bt-tag">1D / 4H 未接入 / 1H 未接入</span>
+            <span className="bt-tag lead">判断台账 {ledger.recorded ?? 0} 条</span>
+            <span className="bt-tag warn">研究口径，非投资建议</span>
+          </div>
+        </div>
+        <div className="lb-summary dc-summary">
+          <div className="lb-sum"><i>风险环境</i><b className={`dc-tone-${regime.tone}`}>{regime.label}</b></div>
+          <div className="lb-sum"><i>触发机会</i><b className={counts.triggered ? 'up' : ''}>{counts.triggered ?? 0}</b></div>
+          <div className="lb-sum"><i>等待确认</i><b className={counts.waiting ? 'dc-tone-warn' : ''}>{counts.waiting ?? 0}</b></div>
+          <div className="lb-sum"><i>台账方向命中</i><b>{dcHit(ledger.hitRate)}</b></div>
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>一、市场环境</h2>
+          <span>规则化打分；必须同时看支持证据、反向证据与失效条件，环境不等于单资产方向</span>
+        </div>
+        <div className={`dc-regime dc-tone-${regime.tone}`}>
+          <div className="dc-regime-main">
+            <span className="bt-eyebrow">GLOBAL MARKET REGIME</span>
+            <b>{regime.label}</b>
+            <span className="dc-regime-score">风险评分 {regime.score > 0 ? `+${regime.score}` : regime.score}</span>
+            <span className="dc-regime-cor">
+              BTC/QQQ 30 日相关性 {regime.inputs?.btcQqqCorr30 ?? '—'}
+            </span>
+          </div>
+          <div className="dc-regime-side">
+            <div>
+              <h5>支持证据</h5>
+              <ul>{(regime.evidence || []).map((x) => <li key={x}>{x}</li>)}</ul>
+            </div>
+            <div>
+              <h5>反向证据</h5>
+              <ul className="dc-counter">{(regime.counter || []).map((x) => <li key={x}>{x}</li>)}</ul>
+            </div>
+          </div>
+        </div>
+        <div className="dc-dims">
+          {(regime.dimensions || []).map((d) => (
+            <div className={`dc-dim dc-tone-${d.tone}`} key={d.key}>
+              <div className="dc-dim-head">
+                <span>{d.label}</span>
+                <b>{d.verdict}</b>
+              </div>
+              <ul>{d.evidence.map((x) => <li key={x}>{x}</li>)}</ul>
+            </div>
+          ))}
+        </div>
+        <div className="dc-invalid">
+          <span className="bt-eyebrow">判断失效条件</span>
+          <div className="bt-tags">
+            {(regime.invalidations || []).map((x) => <span className="bt-tag warn" key={x}>{x}</span>)}
+          </div>
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>二、主要资产偏置</h2>
+          <span>1D 规则评分；4H/1H 无数据，不允许用日线冒充多周期共振。历史命中率为同规则样本内回测</span>
+        </div>
+        <div className="dc-bias-grid">
+          {biases.map((b) => {
+            const w = Math.min(50, Math.abs(b.score) / 6 * 50);
+            const barStyle = b.score >= 0
+              ? { left: '50%', width: `${w}%` }
+              : { right: '50%', width: `${w}%` };
+            return (
+              <article className={`dc-bias dc-tone-${b.bias.tone}`} key={b.symbol}>
+                <header>
+                  <b>{b.symbol}</b>
+                  <span className="dc-bias-name">{b.name}</span>
+                  <span className={`dc-badge dc-tone-${b.bias.tone}`}>{b.bias.label}</span>
+                </header>
+                <div className="dc-bias-sub">
+                  {b.cls} · {b.date} · 状态 {b.state ? b.state.label : '—'}
+                </div>
+                <div className="dc-scoreline">
+                  <span className="dc-score">{b.score > 0 ? `+${b.score}` : b.score}</span>
+                  <div className="dc-bar"><i style={barStyle} /></div>
+                  <span className="dc-tf">
+                    {(b.timeframes || []).map((t) => (
+                      <em key={t.id} className={t.status === 'ok' ? 'ok' : 'miss'}>{t.id}</em>
+                    ))}
+                  </span>
+                </div>
+                <ul className="dc-ev">{(b.evidence || []).slice(0, 3).map((x) => <li key={x}>{x}</li>)}</ul>
+                {(b.counter || []).length ? (
+                  <ul className="dc-counter">
+                    {b.counter.slice(0, 2).map((x) => <li key={x}>{x}</li>)}
+                  </ul>
+                ) : null}
+                <div className="dc-levels">
+                  <span>EMA20 {lbNum(b.levels.ema20)}</span>
+                  <span>20日高 {lbNum(b.levels.high20)}</span>
+                  <span>20日低 {lbNum(b.levels.low20)}</span>
+                  <span>ATR {lbNum(b.levels.atr)}</span>
+                </div>
+                <div className="dc-bias-invalid">{b.invalidation}</div>
+                <div className="dc-conf">
+                  同规则 5 日方向命中 {dcHit(b.confidence?.hitRate)}（{b.confidence?.samples ?? 0} 次 · 多 {dcHit(b.confidence?.longHitRate)} / 空 {dcHit(b.confidence?.shortHitRate)}）
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>三、机会雷达</h2>
+          <span>发现 → 等待确认 → 触发入场 → 失效 / 完成；机会必须关联策略库模板</span>
+        </div>
+        <div className="dc-lifecycle">
+          <span>触发 = 当日日线策略信号，次日开盘执行</span>
+          <span>等待 = 方向偏置已形成，但策略入场条件未满足</span>
+          <span>冲突 = 策略方向与资产偏置相反，仅记录不推荐</span>
+        </div>
+        {opps.length ? (
+          <div className="dc-opps">
+            {opps.map((o, idx) => (
+              <article className={`dc-opp dc-state-${o.state}`} key={o.id}>
+                <div className="dc-opp-rank">{String(idx + 1).padStart(2, '0')}</div>
+                <div className="dc-opp-main">
+                  <header>
+                    <b>{o.symbol}</b>
+                    <span className="dc-bias-name">{o.name}</span>
+                    <span className={`dc-state ${o.state}`}>{o.stateLabel}</span>
+                    <span className={`rs-dir ${o.direction}`}>{lbDirText(o.direction)}</span>
+                    <span className="dc-link">{o.strategyId.toUpperCase()} · {o.strategyName}</span>
+                    {o.status ? <span className={`lb-status ${o.status.key}`}>{o.status.label}</span> : null}
+                    {o.weak ? <span className="dc-outcome pending">资产样本弱</span> : null}
+                  </header>
+                  <div className="dc-opp-cols">
+                    <div>
+                      <h5>发现原因</h5>
+                      <ul>{(o.reasons || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                    </div>
+                    <div>
+                      <h5>{o.state === 'triggered' ? '入场与风控' : '等待条件'}</h5>
+                      <ul>{(o.waiting || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                    </div>
+                    <div>
+                      <h5>失效条件</h5>
+                      <ul className="dc-counter">{(o.invalidation || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                    </div>
+                  </div>
+                  <div className="dc-opp-foot">
+                    <span>方向判断：{o.bias ? o.bias.label : '—'}</span>
+                    <span>机会判断：{o.strategyName}（{o.category}）</span>
+                    <span>入场判断：{o.stateLabel}</span>
+                    {o.stats ? (
+                      <span>
+                        历史 {o.stats.trades} 笔 · 胜率 {lbPct(o.stats.win)} ·
+                        期望 <em className={o.stats.expR > 0 ? 'up' : o.stats.expR < 0 ? 'down' : ''}>{lbR(o.stats.expR)}</em>
+                      </span>
+                    ) : <span className="as-dim">该策略在此资产历史样本不足</span>}
+                    {o.levels ? (
+                      <span>参考 {lbNum(o.levels.close)} · 止损 {lbNum(o.levels.stop)} · 目标 {lbNum(o.levels.target)}</span>
+                    ) : null}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty">
+            <h2>当前没有触发或等待中的机会</h2>
+            <p>偏置未达到方向门槛，或策略适配状态不匹配。系统不会用弱信号填充列表。</p>
+          </div>
+        )}
+        {blocked.length ? (
+          <div className="dc-blocked">
+            {blocked.map((b) => (
+              <div key={b.id}>
+                <span className="bt-eyebrow">数据缺口</span>
+                <b>{b.id.toUpperCase()} · {b.name}</b>
+                <span>{b.note}</span>
+                {b.evidence?.allJudgment ? (
+                  <span className="as-dim">
+                    既有 5m 证据：{b.evidence.allJudgment.trades} 笔 · 胜率 {lbPct(b.evidence.allJudgment.winRate)} · 平均 {lbR(b.evidence.allJudgment.avgR)}
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>四、近期触发与结果复盘</h2>
+          <span>按策略 1.5 ATR 止损 / 2R 目标 / 10 根日线，先止损后目标；只复盘价格结果</span>
+        </div>
+        {recent.length ? (
+          <div className="as-table-wrap">
+            <table className="coin-table as-table dc-recent">
+              <thead>
+                <tr>
+                  <th>策略</th>
+                  <th>资产</th>
+                  <th>方向</th>
+                  <th>触发日</th>
+                  <th className="as-num">距今</th>
+                  <th>结果</th>
+                  <th className="as-num">当前 R</th>
+                  <th className="as-num">历史期望</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((r) => (
+                  <tr key={`${r.strategyId}-${r.symbol}-${r.date}`}>
+                    <td className="lb-st-cat">{r.strategyId.toUpperCase()} · {r.strategyName}</td>
+                    <td className="as-asset"><span className="as-sym">{r.symbol}</span><span className="as-name">{r.name}</span></td>
+                    <td><span className={`rs-dir ${r.direction}`}>{lbDirText(r.direction)}</span></td>
+                    <td className="as-dim">{r.date}</td>
+                    <td className="as-num as-dim">{r.daysAgo === 0 ? '今日' : `${r.daysAgo} 日`}</td>
+                    <td><span className={`dc-outcome ${r.outcome}`}>{DC_OUTCOME_TEXT[r.outcome] || r.outcome}</span></td>
+                    <td className={`as-num ${r.rNow > 0 ? 'up' : r.rNow < 0 ? 'down' : ''}`}>{r.rNow != null ? lbR(r.rNow) : '—'}</td>
+                    <td className={`as-num ${r.stats?.expR > 0 ? 'up' : r.stats?.expR < 0 ? 'down' : ''}`}>{lbR(r.stats?.expR)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty"><p>近 10 日没有策略触发记录。</p></div>
+        )}
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>五、判断台账</h2>
+          <span>每次构建保存当日偏置快照；5 根日线后自动评估方向命中，避免事后复盘偏差</span>
+        </div>
+        <div className="dc-ledger">
+          <div className="lb-kpis dc-ledger-kpis">
+            <div className="lb-kpi"><i>已记录快照</i><b>{ledger.recorded ?? 0}</b></div>
+            <div className="lb-kpi"><i>已评估</i><b>{ledger.directional ?? 0}</b></div>
+            <div className="lb-kpi"><i>方向命中率</i><b>{dcHit(ledger.hitRate)}</b></div>
+          </div>
+          {ledger.byBias?.length ? (
+            <div className="dc-ledger-rows">
+              {ledger.byBias.map((g) => (
+                <span key={g.key} className="dc-ledger-row">
+                  <b>{g.label}</b>
+                  <span>{g.samples} 次</span>
+                  <span className={g.hitRate >= 0.5 ? 'up' : 'down'}>{dcHit(g.hitRate)}</span>
+                </span>
+              ))}
+            </div>
+          ) : <p className="lb-muted">还没有满 5 根日线的历史快照，命中率会在后续自动累计。</p>}
+          <p className="lb-muted">{ledger.note}</p>
+        </div>
+      </section>
+
+      <section className="as-notes">
+        <div className="bt-eyebrow">口径与边界</div>
+        <ul>{(data.notes || []).map((n) => <li key={n}>{n}</li>)}</ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>源 Nasdaq / Binance / FRED · 日线 · 更新 {updated} UTC</span>
+        <button type="button" className="as-refresh" onClick={onReload} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const AG_OUTCOME = {
+  pending: '待次日开盘',
+  open: '持有中',
+  done: '已结束',
+  target: '达成目标',
+  stopped: '止损',
+  expired: '到期平仓',
+};
+
+function agTime(value) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.valueOf())) return '—';
+  return d.toISOString().replace('T', ' ').slice(0, 16);
+}
+
+function agAge(h) {
+  if (h == null) return '时间未知';
+  if (h < 1) return `${Math.max(1, Math.round(h * 60))} 分钟前`;
+  if (h < 48) return `${Math.round(h)} 小时前`;
+  return `${Math.round(h / 24)} 天前`;
+}
+
+const AG_AI_DIR = {
+  long: '做多', short: '做空', neutral: '中性', bullish: '看多', bearish: '看空',
+  mixed: '分化', unavailable: '未接入', unknown: '未知',
+};
+const AG_AI_TASK = {
+  queued: '排队中', running: '运行中', completed: '已完成', failed: '失败',
+};
+const AG_AI_STATUS = {
+  confirmed: '已确认', waiting_confirmation: '等待确认', no_trade: '无机会', insufficient_data: '数据不足',
+};
+
+async function agentLlmApi(url, options) {
+  const res = await fetch(url, options);
+  let body = null;
+  try { body = await res.json(); } catch (_err) { body = null; }
+  if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
+  return body;
+}
+
+function AgentLlmPanel() {
+  const [cfg, setCfg] = useState(null);
+  const [tasks, setTasks] = useState([]);
+  const [reports, setReports] = useState([]);
+  const [task, setTask] = useState(null);
+  const [report, setReport] = useState(null);
+  const [asset, setAsset] = useState('QQQ');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+
+  const refreshLists = useCallback(async () => {
+    const [t, r] = await Promise.all([
+      agentLlmApi('/api/agent/tasks?limit=20'),
+      agentLlmApi('/api/agent/reports?limit=12'),
+    ]);
+    setTasks((t && t.tasks) || []);
+    setReports((r && r.reports) || []);
+    return { tasks: (t && t.tasks) || [], reports: (r && r.reports) || [] };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      setLoading(true);
+      try {
+        const [c, t, r] = await Promise.all([
+          agentLlmApi('/api/agent/config'),
+          agentLlmApi('/api/agent/tasks?limit=20'),
+          agentLlmApi('/api/agent/reports?limit=12'),
+        ]);
+        if (!alive) return;
+        setCfg(c);
+        setTasks((t && t.tasks) || []);
+        setReports((r && r.reports) || []);
+        const active = (t && t.tasks ? t.tasks : []).find((x) => x.status === 'queued' || x.status === 'running');
+        if (active) setTask(active);
+        const first = r && r.reports && r.reports[0];
+        if (!active && first) {
+          const full = await agentLlmApi(`/api/agent/reports/${first.id}`);
+          if (alive) setReport(full);
+        }
+      } catch (e) {
+        if (alive) setErr(e.message || 'Agent 服务加载失败');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!task || (task.status !== 'queued' && task.status !== 'running')) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const j = await agentLlmApi(`/api/agent/tasks/${task.id}`);
+        setTask(j.task);
+        if (j.task.status === 'completed') {
+          setReport(j.report);
+          refreshLists().catch(() => {});
+        } else if (j.task.status === 'failed') {
+          setErr(j.task.error || 'Agent 任务失败');
+          refreshLists().catch(() => {});
+        }
+      } catch (e) {
+        setErr(e.message || '任务状态读取失败');
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [task && task.id, task && task.status, refreshLists]);
+
+  async function run() {
+    setBusy(true);
+    setErr('');
+    try {
+      const j = await agentLlmApi('/api/agent/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          asset,
+          analysis_type: 'comprehensive',
+          timeframes: ['1D', '4H', '1H', '15m'],
+          include_events: true,
+          include_related_assets: true,
+        }),
+      });
+      setTask(j.task);
+      setReport(null);
+      refreshLists().catch(() => {});
+    } catch (e) {
+      setErr(e.message || 'Agent 分析启动失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openReport(id) {
+    setLoading(true);
+    setErr('');
+    try {
+      setReport(await agentLlmApi(`/api/agent/reports/${id}`));
+    } catch (e) {
+      setErr(e.message || '报告读取失败');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function feedback(oppId, verdict) {
+    try {
+      const j = await agentLlmApi(`/api/agent/opportunities/${oppId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ verdict }),
+      });
+      const fb = j.opportunity.feedback;
+      setReport((prev) => {
+        if (!prev) return prev;
+        const out = { ...prev, output: { ...prev.output, opportunities: (prev.output.opportunities || []).map((o) => (
+          o.ai_opportunity_id === oppId ? { ...o, feedback: fb } : o
+        )) } };
+        return out;
+      });
+    } catch (e) {
+      setErr(e.message || '反馈保存失败');
+    }
+  }
+
+  const active = task && (task.status === 'queued' || task.status === 'running');
+  const configured = Boolean(cfg && cfg.configured);
+
+  return (
+    <section className="bt-block ag-llm">
+      <div className="bt-sec-head">
+        <h2>AI 研究助手</h2>
+        <span>后端任务队列 · 只读内部工具 · 结构化报告 · 人工确认，不自动执行交易</span>
+      </div>
+
+      <div className="ag-llm-run">
+        <label>
+          研究资产
+          <select value={asset} onChange={(e) => setAsset(e.target.value)} disabled={busy || active}>
+            {((cfg && cfg.assets) || ['QQQ', 'BTC', 'NVDA', 'ETH', 'GLD']).map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </label>
+        <button type="button" className="as-refresh" onClick={run} disabled={!configured || busy || active}>
+          {busy ? '提交中…' : active ? '分析运行中…' : '运行 Agent 分析'}
+        </button>
+        <div className="ag-llm-kv">
+          <span className={configured ? 'ok' : 'warn'}>{configured ? '模型已配置' : '模型未配置'}</span>
+          {cfg ? <span>{cfg.model || '—'}</span> : null}
+          {cfg ? <span>{cfg.baseHost || '—'}</span> : null}
+          {cfg ? <span>最多 {cfg.maxSteps || 6} 步</span> : null}
+        </div>
+      </div>
+
+      {!configured && cfg ? (
+        <div className="ag-llm-warn">
+          未检测到可用模型配置。请在 API 环境变量中设置 {cfg.keyEnv || 'OPENAI_API_KEY'}、OPENAI_BASE_URL（或 AGENT_BASE_URL）与 AGENT_MODEL 后重启；未配置时不会调用模型，也不会生成报告。
+        </div>
+      ) : null}
+      {cfg && cfg.lastFailure ? (
+        <div className="ag-llm-warn">
+          上次调用失败（{agTime(cfg.lastFailure.at)}）：{cfg.lastFailure.error}
+        </div>
+      ) : null}
+      {err ? <div className="ag-llm-warn">{err}</div> : null}
+
+      {task ? (
+        <div className={`ag-llm-task ${task.status}`}>
+          <b>{AG_AI_TASK[task.status] || task.status}</b>
+          <span>{task.asset}</span>
+          <span>{task.stage}</span>
+          {task.error ? <em>{task.error}</em> : null}
+        </div>
+      ) : null}
+
+      {reports.length ? (
+        <div className="ag-llm-history">
+          <span>最近报告</span>
+          {reports.slice(0, 8).map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              className={report && report.id === r.id ? 'active' : ''}
+              onClick={() => openReport(r.id)}
+            >
+              {r.asset} · {agTime(r.createdAt)} · {r.bias || '—'} · {r.opportunities} 机会
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {loading && !report ? <div className="ag-llm-empty">读取 Agent 报告…</div> : null}
+
+      {report ? (
+        <AgentLlmReport report={report} onFeedback={feedback} />
+      ) : !loading ? (
+        <div className="ag-llm-empty">
+          尚无 AI 报告。选择资产并点击「运行 Agent 分析」；任务会在后端异步执行，完成后显示结构化结论、工具调用与数据缺口。
+        </div>
+      ) : null}
+
+      {cfg ? (
+        <div className="ag-llm-notes">
+          {(cfg.notes || []).map((n) => <span key={n}>{n}</span>)}
+          <span>数据库记录：{cfg.store ? `${cfg.store.reports} 报告 / ${cfg.store.opportunities} 机会 / ${cfg.store.feedback} 反馈` : '—'}</span>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function AgentLlmReport({ report, onFeedback }) {
+  const out = report.output || {};
+  const mv = out.market_view || {};
+  const ab = out.asset_bias || {};
+  const usage = report.usage || {};
+  const tools = report.toolCalls || [];
+  const dirClass = (d) => (d === 'long' || d === 'bullish' ? 'up' : d === 'short' || d === 'bearish' ? 'down' : '');
+  return (
+    <div className="ag-llm-report">
+      <div className="ag-llm-report-head">
+        <div>
+          <div className="bt-eyebrow">AI RESEARCH REPORT · {report.model || 'model'}</div>
+          <h3>{report.asset} · {ab.direction ? AG_AI_DIR[ab.direction] || ab.direction : '—'}</h3>
+          <p>生成 {agTime(report.createdAt)} · 数据截至 {report.asOf || '—'} · 上下文 {report.contextId || '—'}</p>
+        </div>
+        <div className="bt-tags">
+          <span className="bt-tag">结构校验 {report.validation && report.validation.ok ? '通过' : '未通过'}</span>
+          <span className="bt-tag">工具 {tools.length}</span>
+          <span className="bt-tag">tokens {usage.total || 0}</span>
+          {report.priorityCaps && report.priorityCaps.some((c) => c.capped) ? <span className="bt-tag warn">优先级已封顶</span> : null}
+        </div>
+      </div>
+
+      <p className="ag-llm-summary">{out.summary}</p>
+
+      <div className="ag-llm-grid">
+        <div className="ag-llm-card">
+          <h4>市场环境</h4>
+          <div className="ag-llm-biasline">
+            <span className={dirClass(mv.direction)}>{AG_AI_DIR[mv.direction] || mv.direction || '—'}</span>
+            <em>置信度 {mv.confidence == null ? '—' : `${Math.round(mv.confidence * 100)}%`}</em>
+          </div>
+          <ul>{(mv.evidence || []).map((x) => <li key={x}>{x}</li>)}</ul>
+          {(mv.risks || []).length ? <p className="ag-llm-warnline">风险：{(mv.risks || []).join('；')}</p> : null}
+          {(mv.invalidations || []).length ? <p className="ag-llm-muted">失效：{(mv.invalidations || []).join('；')}</p> : null}
+        </div>
+        <div className="ag-llm-card">
+          <h4>资产偏置</h4>
+          <div className="ag-llm-biasline">
+            <span className={dirClass(ab.direction)}>{AG_AI_DIR[ab.direction] || ab.direction || '—'}</span>
+            <em>置信度 {ab.confidence == null ? '—' : `${Math.round(ab.confidence * 100)}%`}</em>
+            {ab.structure ? <em>{ab.structure}</em> : null}
+          </div>
+          <div className="ag-llm-tfs">
+            {Object.entries(ab.timeframe_bias || {}).map(([tf, v]) => (
+              <span key={tf}>{tf} <b className={dirClass(v)}>{AG_AI_DIR[v] || v}</b></span>
+            ))}
+          </div>
+          <ul>{(ab.reasons || []).map((x) => <li key={x}>{x}</li>)}</ul>
+          {(ab.key_levels || []).length ? (
+            <div className="ag-llm-levels">
+              {(ab.key_levels || []).map((l, i) => (
+                <span key={`${l.label}-${i}`} className={l.verified ? 'ok' : 'warn'}>
+                  {l.label} {l.value == null ? '' : l.value} · {l.verified ? '已匹配上下文' : '未核验'}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {(ab.invalidation || []).length ? <p className="ag-llm-muted">失效：{(ab.invalidation || []).join('；')}</p> : null}
+        </div>
+      </div>
+
+      <h4 className="ag-llm-h4">研究机会</h4>
+      <div className="ag-llm-opportunities">
+        {(out.opportunities || []).map((o, i) => (
+          <article key={`${o.ai_opportunity_id || i}`} className={`ag-llm-opp ${o.research_priority || 'C'}`}>
+            <header>
+              <b>{o.ai_opportunity_id || `机会 ${i + 1}`}</b>
+              <span className={dirClass(o.direction)}>{AG_AI_DIR[o.direction] || o.direction}</span>
+              <span>{AG_AI_STATUS[o.status] || o.status}</span>
+              <em>研究优先级 {o.research_priority}</em>
+              {o.priority_capped ? <em className="warn">已封顶</em> : null}
+            </header>
+            <p>{(o.reasons || []).join('；') || '—'}</p>
+            <div className="ag-llm-opp-grid">
+              <div><i>策略</i>{(o.strategy_ids || []).join(' / ') || '无'}</div>
+              <div><i>确认条件</i>{(o.confirmations || []).map((c) => c.condition).join('；') || '—'}</div>
+              <div><i>失效条件</i>{(o.invalidation || []).join('；') || '—'}</div>
+              <div><i>证据</i>{(o.evidence_ids || []).join(' / ') || '无'}</div>
+            </div>
+            {o.ai_opportunity_id ? (
+              <div className="ag-llm-feedback">
+                <span>人工反馈</span>
+                {['agree', 'watch', 'disagree'].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={o.feedback === v ? 'active' : ''}
+                    onClick={() => onFeedback(o.ai_opportunity_id, v)}
+                  >
+                    {v === 'agree' ? '同意' : v === 'watch' ? '继续观察' : '不同意'}
+                  </button>
+                ))}
+                {o.feedback ? <em>已记录 {o.feedback}</em> : null}
+              </div>
+            ) : null}
+          </article>
+        ))}
+        {!(out.opportunities || []).length ? <div className="ag-llm-empty">模型判断当前没有值得升级为机会的条件。</div> : null}
+      </div>
+
+      <div className="ag-llm-grid">
+        <div className="ag-llm-card">
+          <h4>数据缺口</h4>
+          <ul>{(out.data_gaps || []).map((x) => <li key={x}>{x}</li>)}</ul>
+          {!(out.data_gaps || []).length ? <p className="ag-llm-muted">未报告数据缺口。</p> : null}
+        </div>
+        <div className="ag-llm-card">
+          <h4>研究备注</h4>
+          <ul>{(out.research_notes || []).map((x) => <li key={x}>{x}</li>)}</ul>
+          <p className="ag-llm-muted">{out.disclaimer}</p>
+        </div>
+      </div>
+
+      <details className="ag-llm-tools">
+        <summary>工具调用与运行记录（{tools.length} 次工具 · {report.steps || 0} 步 · {usage.total || 0} tokens）</summary>
+        <div>
+          {tools.map((t, i) => (
+            <div key={`${t.name}-${i}`}>
+              <b>{t.name}</b>
+              <span className={t.status === 'ok' ? 'ok' : 'warn'}>{t.status}</span>
+              <span>{t.ms}ms</span>
+              <em>{JSON.stringify(t.arguments)}</em>
+            </div>
+          ))}
+          {!tools.length ? <p className="ag-llm-muted">本次模型未调用额外工具，直接使用预组装上下文。</p> : null}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function AgentView({ data, err, loading, busy, onReload }) {
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">构建事实包、交叉验证与机会评级…</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>Agent 研究层加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>Agent 数据不可用</h2>
+          <p>{data.error || '决策层或策略库数据不足。'}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+
+  const market = data.market || {};
+  const regime = market.regime || {};
+  const brief = market.brief || {};
+  const cross = market.crossMarket || {};
+  const opps = data.opportunities || [];
+  const assets = data.assets || [];
+  const news = data.news || {};
+  const memory = data.memory || {};
+  const stats = memory.opportunityStats || {};
+  const exp = memory.experiments || {};
+  const changes = data.changes || [];
+  const counts = data.counts || {};
+  const agent = data.agent || {};
+  const updated = data.updatedAt ? agTime(data.updatedAt) : '—';
+  const sourcesOk = (news.sources || []).filter((s) => s.ok).length;
+  const sourcesTotal = (news.sources || []).length;
+  const coreAssets = assets.filter((a) => a.core);
+  const otherAssets = assets.filter((a) => !a.core);
+
+  const assetCard = (a) => (
+    <article key={a.symbol} className={`ag-asset ${a.core ? 'core' : ''}`}>
+      <header>
+        <div>
+          <b>{a.symbol}</b>
+          <span>{a.name}</span>
+        </div>
+        <div className="ag-asset-badges">
+          <span className={`ag-mini-bias ${a.bias.tone}`}>{a.bias.label} {a.score}</span>
+          {a.opportunity ? <span className={`ag-mini-grade g${a.opportunity.grade}`}>{a.opportunity.grade}</span> : null}
+        </div>
+      </header>
+      <div className="ag-asset-line">
+        <span>1D {a.bias.label}</span>
+        <span>W1 {a.weekly?.trendLabel || '不足'}</span>
+        <span>收盘 {a.close}</span>
+        <span>{a.date}</span>
+      </div>
+      <div className="ag-asset-grid">
+        <div><i>日线状态</i><p>{a.daily?.evidence || '—'}</p></div>
+        <div><i>周线结构</i><p>{(a.weekly?.evidence || [a.weekly?.note || '—'])[0]}</p></div>
+        <div><i>相对强弱</i><p>{(a.cross || []).join('；') || '—'}</p></div>
+        <div>
+          <i>策略命中</i>
+          <p>{a.strategyHits?.length
+            ? a.strategyHits.map((h) => `${h.id.toUpperCase()} ${h.triggered ? '触发' : `${h.trades}笔`}`).join(' / ')
+            : '无资产级策略样本'}</p>
+        </div>
+      </div>
+      <div className="ag-asset-foot">
+        <span className={`ag-dq ${a.dataQuality?.score >= 0.8 ? 'ok' : a.dataQuality?.score >= 0.6 ? 'warn' : 'bad'}`}>
+          数据质量 {Math.round((a.dataQuality?.score || 0) * 100)}
+        </span>
+        <span>新闻 {a.news?.freshCount ?? 0}/{a.news?.count ?? 0}</span>
+        <span>{a.dataQuality?.timeframes?.['4H'] === 'missing' ? '4H/1H 未接入' : '4H 可用'}</span>
+        {(a.dataQuality?.notes || []).slice(0, 2).map((n) => <span key={n} className="warn">{n}</span>)}
+      </div>
+      {a.news?.items?.length ? (
+        <a className="ag-asset-news" href={a.news.items[0].url} target="_blank" rel="noreferrer">
+          {a.news.items[0].title}
+          <em>{a.news.items[0].source} · {a.news.items[0].verificationLabel}</em>
+        </a>
+      ) : null}
+    </article>
+  );
+
+  return (
+    <div className="simple-main bt-page ag-page">
+      <section className="as-hero ag-hero">
+        <div>
+          <div className="bt-eyebrow">AGENT / RESEARCH ORCHESTRATOR</div>
+          <h1>事实包 → 交叉验证 → 机会评级 → 研究记忆</h1>
+          <p className="bt-sub">
+            Agent 只做研究与编排：复用决策层偏置、策略库回测和日线历史，把支持证据、反向证据、数据缺口与等待条件放在一起，
+            再给研究优先级。它不计算指标、不决定入场触发，也不替代策略规则。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">规则编排 · 模型可选</span>
+            <span className="bt-tag">共同日 {regime.asOfCommon || data.asOf}</span>
+            <span className="bt-tag">新闻源 {sourcesOk}/{sourcesTotal}</span>
+            <span className="bt-tag">1D + W1（日线聚合）</span>
+            <span className="bt-tag warn">{agent.disclaimer ? '研究口径' : '未配置说明'}</span>
+          </div>
+        </div>
+        <div className="lb-summary ag-summary">
+          <div className="lb-sum"><i>A 级研究优先</i><b className="up">{counts.A ?? 0}</b></div>
+          <div className="lb-sum"><i>B 级观察</i><b>{counts.B ?? 0}</b></div>
+          <div className="lb-sum"><i>C / D 受限</i><b className="dc-tone-warn">{counts.C ?? 0} / {counts.D ?? 0}</b></div>
+          <div className="lb-sum"><i>P0–P1 变化</i><b className={(counts.p0 || counts.p1) ? 'dc-tone-warn' : ''}>{(counts.p0 ?? 0) + (counts.p1 ?? 0)}</b></div>
+        </div>
+      </section>
+
+      <section className="ag-agent-note">
+        <span>角色边界</span>
+        <p>{agent.disclaimer}</p>
+        <div>
+          {(agent.boundaries || []).map((b) => <em key={b}>{b}</em>)}
+        </div>
+      </section>
+
+      <AgentLlmPanel />
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>一、今日状态变化</h2>
+          <span>P0 环境/主要资产反转 · P1 新增 A/B 级 · P2 触发/失效 · P3 其他；只比较共同交易日快照</span>
+        </div>
+        <div className="ag-changes">
+          {changes.map((c, i) => (
+            <div key={`${c.level}-${i}`} className={`ag-change ${c.level.toLowerCase()}`}>
+              <b>{c.level}</b>
+              <span>{c.text}</span>
+            </div>
+          ))}
+          {!changes.length ? <p className="lb-muted">没有需要提示的状态变化。</p> : null}
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>二、市场研究简报</h2>
+          <span>规则合成，不引入模型自由生成内容；环境结论不替代单资产方向</span>
+        </div>
+        <div className={`ag-brief dc-tone-${regime.tone || 'flat'}`}>
+          <div className="ag-brief-main">
+            <div className="ag-brief-kicker">MARKET BRIEF · {brief.date || data.asOf}</div>
+            <h3>{brief.headline}</h3>
+            <p>{brief.summary}</p>
+            <ul>{(brief.highlights || []).map((h) => <li key={h}>{h}</li>)}</ul>
+          </div>
+          <aside className="ag-brief-side">
+            <div>
+              <h5>反向证据 / 风险</h5>
+              <ul>{(brief.risks || []).map((r) => <li key={r}>{r}</li>)}</ul>
+            </div>
+            <div>
+              <h5>数据缺口</h5>
+              <ul>{(brief.dataGaps || []).slice(0, 5).map((g) => <li key={g}>{g}</li>)}</ul>
+            </div>
+          </aside>
+        </div>
+        <div className="ag-cross">
+          <span>跨市场</span>
+          {(cross.facts || []).map((f) => <em key={f}>{f}</em>)}
+          <b className={cross.aligned ? 'ok' : 'warn'}>{cross.aligned ? '全部序列同一最后日期' : '存在日期差，已按共同日对齐'}</b>
+        </div>
+        {brief.watch?.length ? (
+          <div className="ag-watch">
+            <div className="ag-watch-head">优先观察（A/B 级的研究条件，不是入场指令）</div>
+            {brief.watch.map((w) => (
+              <div key={`${w.symbol}-${w.direction}`} className="ag-watch-row">
+                <b className={`ag-mini-grade g${w.grade}`}>{w.grade}</b>
+                <strong>{w.symbol}</strong>
+                <span className={`ag-dir ${w.direction}`}>{w.direction === 'long' ? '偏多' : '偏空'}</span>
+                <p>{w.text}</p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>三、机会评级</h2>
+          <span>5 维工程打分 25/20/20/20/15 + 硬性封顶；A 级要求样本 ≥30、独立证据 ≥2、无方向冲突</span>
+        </div>
+        <div className="ag-opps">
+          {opps.map((o, idx) => (
+            <article key={o.id} className={`ag-opp ag-grade-${o.grade}`}>
+              <div className="ag-grade">
+                <b>{o.grade}</b>
+                <span>{o.gradeLabel}</span>
+                <em>#{idx + 1}</em>
+              </div>
+              <div className="ag-opp-main">
+                <header>
+                  <b>{o.symbol}</b>
+                  <span>{o.name}</span>
+                  <span className={`dc-state ${o.state}`}>{o.stateText}</span>
+                  <span className={`ag-dir ${o.direction}`}>{o.direction === 'long' ? '偏多' : '偏空'}</span>
+                  <span className="ag-strategy">{o.strategyId.toUpperCase()} {o.strategyName}</span>
+                  {o.weak ? <span className="ag-chip warn">资产样本弱</span> : null}
+                </header>
+                <div className="ag-opp-score">
+                  <span>优先分 <b>{Math.round((o.priority || 0) * 100)}</b></span>
+                  <span>资产样本 <b>{o.tradeSamples}</b></span>
+                  <span>独立证据 <b>{o.independence}</b></span>
+                  <span>跟踪自 <b>{o.trackedSince || data.asOf}</b></span>
+                  {o.evaluation?.trade ? (
+                    <span>
+                      跟踪结果 <b>{AG_OUTCOME[o.evaluation.trade.status] || o.evaluation.trade.status}</b>
+                      {o.evaluation.trade.r != null ? ` · ${o.evaluation.trade.r > 0 ? '+' : ''}${o.evaluation.trade.r}R` : ''}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="ag-dims">
+                  {(o.dims || []).map((d) => (
+                    <div key={d.key} className={`ag-dim ${d.status}`}>
+                      <div>
+                        <span>{d.label}</span>
+                        <em>{d.status === 'missing' ? '缺失' : Math.round((d.score || 0) * 100)}</em>
+                        <i>{o.weightsUsed?.[d.key] ?? d.weight}%</i>
+                      </div>
+                      <div className="ag-dim-bar"><span style={{ width: d.status === 'missing' ? '0%' : `${Math.max(4, Math.round((d.score || 0) * 100))}%` }} /></div>
+                      <p>{(d.evidence || [])[0] || '—'}</p>
+                    </div>
+                  ))}
+                </div>
+                <div className="ag-opp-cols">
+                  <div>
+                    <h5>{o.state === 'triggered' ? '执行条件' : '等待条件'}</h5>
+                    <ul>{(o.waiting || []).slice(0, 3).map((w) => <li key={w}>{w}</li>)}</ul>
+                  </div>
+                  <div>
+                    <h5>失效条件</h5>
+                    <ul>{(o.invalidation || []).slice(0, 3).map((w) => <li key={w}>{w}</li>)}</ul>
+                  </div>
+                  <div>
+                    <h5>评级依据 / 封顶原因</h5>
+                    <ul>{(o.whyNotA || []).slice(0, 3).map((w) => <li key={w}>{w}</li>)}</ul>
+                  </div>
+                </div>
+                <div className="ag-opp-foot">
+                  <span>证据：{(o.evidenceSources || []).map((s) => s.label).join(' / ') || '—'}</span>
+                  <span>{o.dimsNote}</span>
+                  <span>{o.gradeNote}</span>
+                </div>
+              </div>
+            </article>
+          ))}
+          {!opps.length ? <p className="lb-muted">当前没有可评级机会。</p> : null}
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>四、资产研究包</h2>
+          <span>首批闭环 QQQ / BTC / NVDA / ETH / GLD；1D 与 W1 同源，4H/1H 明确未接入</span>
+        </div>
+        <div className="ag-asset-group-label">首批闭环</div>
+        <div className="ag-assets">{coreAssets.map(assetCard)}</div>
+        {otherAssets.length ? (
+          <>
+            <div className="ag-asset-group-label">扩展观察</div>
+            <div className="ag-assets">{otherAssets.map(assetCard)}</div>
+          </>
+        ) : null}
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>五、信息验证</h2>
+          <span>公开 RSS 标题与摘要；关键词映射，不代表事实核验，也不把转载当作独立证据</span>
+        </div>
+        <div className="ag-news-head">
+          <div className="ag-sources">
+            {(news.sources || []).map((s) => (
+              <span key={s.id} className={s.ok ? 'ok' : 'bad'}>
+                {s.name} · {s.ok ? `${s.count} 条` : '失败'}
+              </span>
+            ))}
+          </div>
+          <div className="ag-news-stats">
+            <span>72h 内 {news.stats?.fresh ?? 0}</span>
+            <span>相关 {news.stats?.relevant ?? 0}</span>
+            <span>多域 {news.stats?.multiDomain ?? 0}</span>
+            <span>{news.cached ? '缓存' : '本次抓取'}</span>
+          </div>
+        </div>
+        <div className="ag-news">
+          {(news.items || []).slice(0, 16).map((item) => (
+            <a key={item.id} className="ag-news-item" href={item.url} target="_blank" rel="noreferrer">
+              <div className="ag-news-meta">
+                <span>{item.source}</span>
+                <span>{item.publishedAt ? agAge(item.ageH) : '时间未知'}</span>
+                <b className={`ag-verify ${item.verification}`}>{item.verificationLabel}</b>
+              </div>
+              <strong>{item.title}</strong>
+              <div className="ag-news-tags">
+                {(item.tags || []).map((t) => <em key={t}>{t}</em>)}
+              </div>
+            </a>
+          ))}
+          {!(news.items || []).length ? <p className="lb-muted">{news.note || '新闻源不可用。'}</p> : null}
+        </div>
+        <p className="lb-muted">{news.note}</p>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>六、研究记忆与实验队列</h2>
+          <span>快照 / 机会跟踪 / 研究日志 / 待回测假设；样本内累计，不代表实盘</span>
+        </div>
+        <div className="ag-memory-kpis">
+          <div><i>快照</i><b>{memory.snapshots ?? 0}</b></div>
+          <div><i>研究日志</i><b>{memory.researchLogs ?? 0}</b></div>
+          <div><i>跟踪机会</i><b>{stats.tracked ?? 0}</b></div>
+          <div><i>待回测假设</i><b>{exp.queued ?? 0}</b></div>
+          <div><i>今日新增假设</i><b>{exp.added ?? 0}</b></div>
+        </div>
+        <div className="ag-memory-grid">
+          <div className="ag-memory-table">
+            <h5>按评级跟踪</h5>
+            <table>
+              <thead>
+                <tr>
+                  <th>评级</th><th>跟踪</th><th>交易样本</th><th>目标/止损/到期</th><th>平均R</th><th>方向样本</th><th>方向命中</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(stats.byGrade || []).map((g) => (
+                  <tr key={g.grade}>
+                    <td><span className={`ag-mini-grade g${g.grade}`}>{g.grade}</span></td>
+                    <td>{g.tracked}</td>
+                    <td>{g.tradeSamples}</td>
+                    <td>{g.target} / {g.stopped} / {g.expired}</td>
+                    <td className={g.avgR > 0 ? 'up' : g.avgR < 0 ? 'down' : ''}>{g.avgR == null ? '—' : `${g.avgR > 0 ? '+' : ''}${g.avgR}R`}</td>
+                    <td>{g.directionSamples}</td>
+                    <td>{g.directionHitRate == null ? '—' : `${(g.directionHitRate * 100).toFixed(1)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p>{stats.note}</p>
+          </div>
+          <div className="ag-exp">
+            <h5>待验证假设（未回测，不产生信号）</h5>
+            {(exp.recent || []).map((e) => (
+              <div key={e.id} className="ag-exp-row">
+                <div><b>{e.symbol}</b><em>{e.d}</em></div>
+                <p>{e.hypothesis}</p>
+                <ul>{(e.facts || []).map((f) => <li key={f}>{f}</li>)}</ul>
+              </div>
+            ))}
+            {!(exp.recent || []).length ? <p className="lb-muted">还没有进入队列的假设。</p> : null}
+          </div>
+        </div>
+        {memory.recentLog?.length ? (
+          <div className="ag-log">
+            <h5>最近研究日志</h5>
+            {memory.recentLog.map((l) => (
+              <div key={`${l.d}-${l.at}`} className="ag-log-row">
+                <b>{l.d}</b>
+                <span>{l.headline}</span>
+                <em>{l.changes?.[0] || `${l.news?.count ?? 0} 条新闻`}</em>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <p className="lb-muted">{memory.note}</p>
+      </section>
+
+      <section className="as-notes">
+        <div className="bt-eyebrow">口径与边界</div>
+        <ul>{(data.notes || []).map((n) => <li key={n}>{n}</li>)}</ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>源 决策层 / 策略库 / 日线历史 / 公开 RSS · 共同日 {regime.asOfCommon || data.asOf} · 更新 {updated} UTC</span>
+        <button type="button" className="as-refresh" onClick={onReload} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function HomePage() {
   const [tab, setTab] = useState('radar');
   const [email, setEmail] = useState(DEMO_EMAIL);
@@ -2211,6 +3326,14 @@ export default function HomePage() {
   const [library, setLibrary] = useState(null);
   const [libraryErr, setLibraryErr] = useState('');
   const [libraryLoading, setLibraryLoading] = useState(false);
+
+  const [decision, setDecision] = useState(null);
+  const [decisionErr, setDecisionErr] = useState('');
+  const [decisionLoading, setDecisionLoading] = useState(false);
+
+  const [agent, setAgent] = useState(null);
+  const [agentErr, setAgentErr] = useState('');
+  const [agentLoading, setAgentLoading] = useState(false);
 
   const [backtest, setBacktest] = useState(null);
   const [backtestErr, setBacktestErr] = useState('');
@@ -2359,6 +3482,36 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadDecision = useCallback(async (force = false) => {
+    setDecisionLoading(true);
+    try {
+      const res = await fetch(`/api/v1/decision${force ? '?force=1' : ''}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setDecision(body);
+      setDecisionErr(body.available ? '' : (body.error || '决策数据不可用'));
+    } catch (err) {
+      setDecisionErr(err.message || '决策看板加载失败');
+    } finally {
+      setDecisionLoading(false);
+    }
+  }, []);
+
+  const loadAgent = useCallback(async (force = false) => {
+    setAgentLoading(true);
+    try {
+      const res = await fetch(`/api/v1/agent${force ? '?force=1' : ''}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setAgent(body);
+      setAgentErr(body.available ? '' : (body.error || 'Agent 数据不可用'));
+    } catch (err) {
+      setAgentErr(err.message || 'Agent 研究层加载失败');
+    } finally {
+      setAgentLoading(false);
+    }
+  }, []);
+
   const loadBacktest = useCallback(async () => {
     setBacktestLoading(true);
     try {
@@ -2431,6 +3584,16 @@ export default function HomePage() {
     if (tab !== 'library' || library) return;
     loadLibrary();
   }, [tab, library, loadLibrary]);
+
+  useEffect(() => {
+    if (tab !== 'decision' || decision) return;
+    loadDecision();
+  }, [tab, decision, loadDecision]);
+
+  useEffect(() => {
+    if (tab !== 'agent' || agent) return;
+    loadAgent();
+  }, [tab, agent, loadAgent]);
 
   async function handleLogin() {
     setLoginBusy(true);
@@ -2591,10 +3754,30 @@ export default function HomePage() {
         />
       ) : null}
 
-      {tab === 'macro' || tab === 'fund' ? (
+      {tab === 'decision' ? (
+        <DecisionView
+          data={decision}
+          err={decisionErr}
+          loading={decisionLoading && !decision}
+          busy={decisionLoading}
+          onReload={() => loadDecision(true)}
+        />
+      ) : null}
+
+      {tab === 'agent' ? (
+        <AgentView
+          data={agent}
+          err={agentErr}
+          loading={agentLoading && !agent}
+          busy={agentLoading}
+          onReload={() => loadAgent(true)}
+        />
+      ) : null}
+
+      {tab === 'fund' ? (
         <div className="simple-main">
           <div className="empty">
-            <h2>{tab === 'macro' ? '宏观' : '资金'} — 暂未开放</h2>
+            <h2>资金 — 暂未开放</h2>
             <p>预留模块。当前以雷达 OI 异动台为主。</p>
           </div>
         </div>

@@ -17,6 +17,7 @@ const ASSETS = [
   { key: 'IWM', name: '罗素2000 ETF', kind: 'etf', src: 'IWM' },
   { key: 'SMH', name: '半导体 ETF', kind: 'etf', src: 'SMH' },
   { key: 'HYG', name: '高收益债 ETF', kind: 'etf', src: 'HYG' },
+  { key: 'NVDA', name: '英伟达', kind: 'stock', src: 'NVDA' },
   { key: 'VIX', name: 'VIX 波动率', kind: 'fred', src: 'VIXCLS' },
   { key: 'US10Y', name: '美债 10Y 收益率', kind: 'fred', src: 'DGS10' },
   { key: 'DXY', name: '广义美元指数', kind: 'fred', src: 'DTWEXBGS' },
@@ -72,9 +73,9 @@ async function fetchJson(url, opts = {}) {
   return res.json();
 }
 
-async function fetchNasdaq(symbol) {
+async function fetchNasdaq(symbol, assetclass = 'etf') {
   const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/historical`
-    + `?assetclass=etf&fromdate=${HISTORY_START}&todate=${todayIso()}&limit=9999`;
+    + `?assetclass=${assetclass}&fromdate=${HISTORY_START}&todate=${todayIso()}&limit=9999`;
   const body = await fetchJson(url, {
     headers: { Accept: 'application/json', Origin: 'https://www.nasdaq.com', Referer: 'https://www.nasdaq.com/' },
   });
@@ -154,29 +155,40 @@ function saveDiskHistory(history) {
   } catch (_err) { /* cache is best-effort */ }
 }
 
+function missingAssets(series) {
+  const have = series || {};
+  return ASSETS.filter((a) => !have[a.key]);
+}
+
 async function getHistory(force) {
   const now = Date.now();
-  if (!force && memHistory && now - memHistory.fetchedAt < HISTORY_TTL_MS) return memHistory;
-  const disk = memHistory || loadDiskHistory();
-  if (!force && disk && now - disk.fetchedAt < HISTORY_TTL_MS) {
-    memHistory = disk;
-    return disk;
+  const cached = memHistory || loadDiskHistory();
+  const fresh = cached && now - cached.fetchedAt < HISTORY_TTL_MS;
+  if (!force && fresh && !missingAssets(cached.series).length) {
+    memHistory = cached;
+    return cached;
   }
-  const prevSeries = disk?.series || {};
+  const prevSeries = cached?.series || {};
+  // 新增资产时只补缺失序列，避免为了一个标的重拉全部历史
+  const targets = force || !fresh ? ASSETS : missingAssets(prevSeries);
+  if (!targets.length) {
+    memHistory = cached;
+    return cached;
+  }
   const warnings = [];
-  const results = await Promise.all(ASSETS.map(async (asset) => {
+  const results = await Promise.all(targets.map(async (asset) => {
     try {
       let rows;
       if (asset.kind === 'crypto') rows = await fetchBinance(asset.src);
       else if (asset.kind === 'fred') rows = await fetchFred(asset.src);
-      else rows = await fetchNasdaq(asset.src);
+      else rows = await fetchNasdaq(asset.src, asset.kind === 'stock' ? 'stocks' : 'etf');
       return [asset.key, rows];
     } catch (err) {
       warnings.push(`${asset.key} 历史行情获取失败：${err.message}`);
       return [asset.key, prevSeries[asset.key] || null];
     }
   }));
-  const series = {};
+  const series = { ...prevSeries };
   for (const [key, rows] of results) {
     if (rows && rows.length >= 300) series[key] = rows;
   }

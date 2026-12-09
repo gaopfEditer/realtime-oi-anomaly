@@ -1009,4 +1009,4 @@ async function buildStrategyPayload(force) {
   return payload;
 }
 
-module.exports = { buildStrategyPayload };
+module.exports = { buildStrategyPayload, buildContext };

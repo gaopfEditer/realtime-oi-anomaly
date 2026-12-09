@@ -7,6 +7,9 @@ const { createWatchlist, DEFAULT_STRATEGY, OPTIMIZED_STRATEGY, VOLUME_STRATEGY, 
 const { summarizeLiquidations, judgeOiSignal } = require('./signals');
 const { buildResearchPayload } = require('./research');
 const { buildStrategyPayload } = require('./strategies');
+const { buildDecisionPayload } = require('./decision');
+const { buildAgentPayload } = require('./agent');
+const { createAgentLlmRouter } = require('./agent-llm');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -3159,6 +3162,7 @@ function vipFromToken(req, _res, next) {
   return next();
 }
 app.use(vipFromToken);
+app.use('/api/agent', createAgentLlmRouter());
 
 app.get('/', (_req, res) => {
   res.json({
@@ -3425,6 +3429,24 @@ app.get('/api/v1/research', async (req, res) => {
 app.get('/api/v1/strategies', async (req, res) => {
   try {
     const payload = await buildStrategyPayload(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/decision', async (req, res) => {
+  try {
+    const payload = await buildDecisionPayload(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/agent', async (req, res) => {
+  try {
+    const payload = await buildAgentPayload(req.query.force === '1');
     return res.json(payload);
   } catch (err) {
     return res.status(500).json({ available: false, error: String(err.message || err) });
