@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { createWatchlist, DEFAULT_STRATEGY, OPTIMIZED_STRATEGY, VOLUME_STRATEGY, RR_STRATEGY } = require('./watchlist');
 const { summarizeLiquidations, judgeOiSignal } = require('./signals');
+const { buildResearchPayload } = require('./research');
+const { buildStrategyPayload } = require('./strategies');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -3230,6 +3232,202 @@ app.get('/api/v1/coins/:symbol', async (req, res) => {
     const fallback = buildCoinDetail(req.params.symbol);
     if (!fallback) return res.status(404).json({ error: '未在币安合约上架', code: 'NOT_LISTED' });
     return res.json({ coin: fallback, meta: { tf, degraded: true, error: String(err.message || err) } });
+  }
+});
+
+/* ---- Global asset board: static catalog (api/config/assets.json) + TradingView snapshot ---- */
+const ASSETS_CONFIG_PATH = path.join(__dirname, '..', 'config', 'assets.json');
+const TV_SCAN_URL = 'https://scanner.tradingview.com/global/scan';
+const ASSET_QUOTE_TTL_MS = 25000;
+const TV_COLUMNS = [
+  'name', 'description', 'close', 'change', 'change_abs', 'Perf.W', 'Perf.1M', 'Perf.3M',
+  'Value.Traded', 'average_volume_10d_calc', 'Volatility.D', 'market_cap_basic', 'type',
+];
+let assetConfigCache = { mtimeMs: 0, data: null };
+let assetQuoteCache = { at: 0, payload: null };
+let assetQuoteInflight = null;
+
+function loadAssetCatalog() {
+  try {
+    const st = fs.statSync(ASSETS_CONFIG_PATH);
+    if (assetConfigCache.data && assetConfigCache.mtimeMs === st.mtimeMs) return assetConfigCache.data;
+    const data = JSON.parse(fs.readFileSync(ASSETS_CONFIG_PATH, 'utf8'));
+    assetConfigCache = { mtimeMs: st.mtimeMs, data };
+    return data;
+  } catch (_err) {
+    return assetConfigCache.data || { groups: [], assets: [] };
+  }
+}
+
+async function fetchTvSnapshot(tickers) {
+  const res = await fetch(TV_SCAN_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0 (compatible; EzRadar/1.0)',
+    },
+    body: JSON.stringify({
+      symbols: { tickers, query: { types: [] } },
+      columns: TV_COLUMNS,
+    }),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error(`tradingview ${res.status}`);
+  const body = await res.json();
+  const map = new Map();
+  for (const row of body.data || []) {
+    const d = row.d || [];
+    map.set(row.s, {
+      name: d[0], price: d[2], change: d[3], changeAbs: d[4],
+      perfW: d[5], perf1M: d[6], perf3M: d[7],
+      valueTraded: d[8], avgVolume: d[9], volatility: d[10], marketCap: d[11], quoteType: d[12],
+    });
+  }
+  return map;
+}
+
+function finiteOrNull(v) {
+  return Number.isFinite(v) ? v : null;
+}
+
+function meanChange(list) {
+  const vals = list.map((i) => i.change).filter((v) => v != null);
+  if (!vals.length) return null;
+  return vals.reduce((s, v) => s + v, 0) / vals.length;
+}
+
+function buildAssetPayload(catalog, quotes) {
+  const groups = (catalog.groups || []).map((g) => {
+    const items = (catalog.assets || []).filter((a) => a.group === g.key).map((a) => {
+      const q = quotes ? quotes.get(a.tv) : null;
+      const turnover = q
+        ? (q.valueTraded != null
+          ? q.valueTraded
+          : (q.quoteType === 'spot' && q.avgVolume != null && q.price != null ? q.avgVolume * q.price : null))
+        : null;
+      return {
+        symbol: a.symbol,
+        name: a.name,
+        tv: a.tv,
+        monitor: a.monitor,
+        risk: a.risk,
+        tags: a.tags || [],
+        drivers: a.drivers || [],
+        price: q ? finiteOrNull(q.price) : null,
+        change: q ? finiteOrNull(q.change) : null,
+        changeAbs: q ? finiteOrNull(q.changeAbs) : null,
+        perfW: q ? finiteOrNull(q.perfW) : null,
+        perf1M: q ? finiteOrNull(q.perf1M) : null,
+        perf3M: q ? finiteOrNull(q.perf3M) : null,
+        turnover: turnover != null && Number.isFinite(turnover) ? turnover : null,
+        volatility: q ? finiteOrNull(q.volatility) : null,
+        quoteType: q ? (q.quoteType || null) : null,
+      };
+    });
+    return {
+      key: g.key,
+      label: g.label,
+      note: g.note || '',
+      count: items.length,
+      up: items.filter((i) => i.change != null && i.change > 0).length,
+      down: items.filter((i) => i.change != null && i.change < 0).length,
+      avgChange: meanChange(items),
+      items,
+    };
+  });
+  const all = groups.flatMap((g) => g.items);
+  const quoted = all.filter((i) => i.change != null);
+  const advancers = quoted.filter((i) => i.change > 0).length;
+  const decliners = quoted.filter((i) => i.change < 0).length;
+  const pick = (sym) => {
+    const it = all.find((i) => i.symbol === sym);
+    return it ? { price: it.price, change: it.change, changeAbs: it.changeAbs } : null;
+  };
+  return {
+    source: 'tradingview',
+    groups,
+    summary: {
+      total: all.length,
+      quoted: quoted.length,
+      advancers,
+      decliners,
+      flat: quoted.length - advancers - decliners,
+      breadthPct: quoted.length ? (advancers / quoted.length) * 100 : null,
+      riskAvg: meanChange(all.filter((i) => i.risk === 'risk')),
+      defensiveAvg: meanChange(all.filter((i) => i.risk === 'defensive')),
+      vix: pick('VIX'),
+      dxy: pick('DXY'),
+      us10y: pick('US10Y'),
+    },
+  };
+}
+
+async function buildAssetPayloadCached(force) {
+  const catalog = loadAssetCatalog();
+  const now = Date.now();
+  if (!force && assetQuoteCache.payload && now - assetQuoteCache.at < ASSET_QUOTE_TTL_MS) {
+    return assetQuoteCache.payload;
+  }
+  if (assetQuoteInflight) return assetQuoteInflight;
+  const tickers = [...new Set((catalog.assets || []).map((a) => a.tv))];
+  assetQuoteInflight = (async () => {
+    try {
+      const quotes = await fetchTvSnapshot(tickers);
+      const payload = buildAssetPayload(catalog, quotes);
+      Object.assign(payload, {
+        available: true,
+        stale: false,
+        updatedAt: new Date().toISOString(),
+      });
+      assetQuoteCache = { at: Date.now(), payload };
+      return payload;
+    } catch (err) {
+      if (assetQuoteCache.payload) {
+        return {
+          ...assetQuoteCache.payload,
+          stale: true,
+          error: String(err.message || err),
+        };
+      }
+      const payload = buildAssetPayload(catalog, null);
+      Object.assign(payload, {
+        available: false,
+        stale: false,
+        error: String(err.message || err),
+        updatedAt: new Date().toISOString(),
+      });
+      return payload;
+    } finally {
+      assetQuoteInflight = null;
+    }
+  })();
+  return assetQuoteInflight;
+}
+
+app.get('/api/v1/assets', async (req, res) => {
+  try {
+    const payload = await buildAssetPayloadCached(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err), groups: [], summary: null });
+  }
+});
+
+app.get('/api/v1/research', async (req, res) => {
+  try {
+    const payload = await buildResearchPayload(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/strategies', async (req, res) => {
+  try {
+    const payload = await buildStrategyPayload(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
   }
 });
 

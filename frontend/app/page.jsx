@@ -9,7 +9,9 @@ const TABS = [
   { id: 'radar', label: '雷达' },
   { id: 'watch', label: '观察池' },
   { id: 'strategy', label: '策略' },
-  { id: 'global', label: '全球' },
+  { id: 'library', label: '策略库' },
+  { id: 'global', label: '资产' },
+  { id: 'research', label: '研究' },
   { id: 'macro', label: '宏观' },
   { id: 'fund', label: '资金' },
 ];
@@ -49,12 +51,6 @@ function formatPrice(value) {
     }
   }
   return `$${body}`;
-}
-
-function formatChange(value) {
-  if (value == null) return '••••';
-  const sign = value > 0 ? '+' : '';
-  return `${sign}${value.toFixed(2)}%`;
 }
 
 function fmtUsd(value) {
@@ -101,6 +97,48 @@ function signedPct(value, digits = 2) {
   if (value == null || !Number.isFinite(Number(value))) return '—';
   const v = Number(value);
   return `${v > 0 ? '+' : ''}${v.toFixed(digits)}%`;
+}
+
+const AS_LEVELS = [
+  ['all', '全部'],
+  ['core', '核心'],
+  ['leader', '龙头'],
+  ['watch', '观察'],
+];
+const AS_LEVEL_TEXT = { core: '核心', leader: '龙头', watch: '观察' };
+
+function asBreadthLabel(pct) {
+  if (pct == null) return '广度未知';
+  if (pct >= 65) return '普涨';
+  if (pct >= 55) return '偏多';
+  if (pct >= 45) return '分化';
+  if (pct >= 35) return '偏空';
+  return '普跌';
+}
+
+function asPriceText(item) {
+  if (!item || item.price == null) return '—';
+  const v = Number(item.price);
+  if (item.symbol === 'US10Y') return `${v.toFixed(2)}%`;
+  if (item.quoteType === 'forex') return v.toFixed(v >= 10 ? 3 : 5).replace(/0+$/, '').replace(/\.$/, '');
+  if (item.quoteType === 'index' || item.quoteType === 'bond') {
+    return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  return formatPrice(v);
+}
+
+function asTurnover(v) {
+  return v == null ? '—' : fmtUsd(v);
+}
+
+function asVolText(v) {
+  return v == null ? '—' : `${Number(v).toFixed(2)}%`;
+}
+
+function asMeanChange(items) {
+  const vals = items.map((i) => i.change).filter((v) => v != null);
+  if (!vals.length) return null;
+  return vals.reduce((s, v) => s + v, 0) / vals.length;
 }
 
 function remainText(sec) {
@@ -1074,6 +1112,1072 @@ function StrategyView({ data, err, loading, onReload }) {
   );
 }
 
+function AssetRow({ item }) {
+  const cls = item.change == null ? '' : item.change > 0 ? 'up' : item.change < 0 ? 'down' : '';
+  return (
+    <tr title={item.drivers?.length ? `驱动：${item.drivers.join('、')}` : undefined}>
+      <td className="as-asset">
+        <span className="as-sym">{item.symbol}</span>
+        <span className="as-name">{item.name}</span>
+        <i className={`as-lv ${item.monitor}`}>{AS_LEVEL_TEXT[item.monitor] || item.monitor}</i>
+      </td>
+      <td className="as-num as-strong">{asPriceText(item)}</td>
+      <td className={`as-num ${cls}`}>{signedPct(item.change)}</td>
+      <td className={`as-num as-dim ${cls}`}>{signedPct(item.perfW)}</td>
+      <td className={`as-num as-dim ${cls}`}>{signedPct(item.perf1M)}</td>
+      <td className="as-num as-dim">{asTurnover(item.turnover)}</td>
+      <td className="as-num as-dim">{asVolText(item.volatility)}</td>
+      <td className="as-tags">{(item.tags || []).map((t) => <span className="as-tag" key={t}>{t}</span>)}</td>
+    </tr>
+  );
+}
+
+function AssetView({ data, err, loading, busy, onReload }) {
+  const [q, setQ] = useState('');
+  const [level, setLevel] = useState('all');
+
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">加载资产行情…</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>资产行情加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+
+  const s = data.summary || {};
+  const all = (data.groups || []).flatMap((g) => g.items || []);
+  const quoted = all.filter((i) => i.change != null);
+  const mover = quoted.reduce(
+    (best, i) => (best == null || Math.abs(i.change) > Math.abs(best.change) ? i : best),
+    null,
+  );
+  const pct = s.breadthPct == null ? 0 : Math.max(0, Math.min(100, s.breadthPct));
+  const needle = q.trim().toLowerCase();
+  const groups = (data.groups || [])
+    .map((g) => ({
+      ...g,
+      items: (g.items || []).filter((i) => {
+        if (level !== 'all' && i.monitor !== level) return false;
+        if (!needle) return true;
+        return i.symbol.toLowerCase().includes(needle)
+          || i.name.toLowerCase().includes(needle)
+          || (i.tags || []).some((t) => t.toLowerCase().includes(needle));
+      }),
+    }))
+    .map((g) => ({ ...g, avg: asMeanChange(g.items) }))
+    .filter((g) => g.items.length);
+
+  return (
+    <div className="simple-main bt-page as-page">
+      <section className="as-hero">
+        <div>
+          <div className="bt-eyebrow">主要资产看板 / GLOBAL ASSET UNIVERSE</div>
+          <h1>先看环境，再看异动</h1>
+          <p className="bt-sub">
+            50 个观察对象覆盖指数与宏观、美股龙头、币圈、商品外汇和区域市场。
+            行情取 TradingView 快照，资产清单在 api/config/assets.json 维护，新增资产不用改代码。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">资产 {s.total ?? all.length}</span>
+            <span className="bt-tag">5 组</span>
+            <span className="bt-tag">1D / 1W / 1M</span>
+            {data.stale ? <span className="bt-tag warn">行情延迟</span> : <span className="bt-tag">快照行情</span>}
+          </div>
+        </div>
+        <aside className="as-breadth">
+          <div className="bt-eyebrow">市场广度</div>
+          <div className="as-breadth-num">{s.advancers ?? 0}<span> / {s.total ?? all.length} 上涨</span></div>
+          <div className="as-bar" aria-hidden>
+            <i className="is-up" style={{ width: `${pct}%` }} />
+            <i className="is-down" style={{ width: `${100 - pct}%` }} />
+          </div>
+          <div className="as-breadth-note">
+            {asBreadthLabel(s.breadthPct)} · 下跌 {s.decliners ?? 0} · 平 {s.flat ?? 0}
+          </div>
+        </aside>
+      </section>
+
+      <div className="as-kpis">
+        {[
+          ['风险资产均值', signedPct(s.riskAvg), s.riskAvg == null ? '' : s.riskAvg >= 0 ? 'up' : 'down', '权益 · 币圈 · 区域'],
+          ['避险资产均值', signedPct(s.defensiveAvg), s.defensiveAvg == null ? '' : s.defensiveAvg >= 0 ? 'up' : 'down', '黄金 · 白银 · 长债'],
+          ['VIX', signedPct(s.vix?.change), '', s.vix?.price != null ? Number(s.vix.price).toFixed(2) : '—'],
+          ['美元指数', signedPct(s.dxy?.change), '', s.dxy?.price != null ? Number(s.dxy.price).toFixed(2) : '—'],
+          ['美债10Y', signedPct(s.us10y?.change), '', s.us10y?.price != null ? `${Number(s.us10y.price).toFixed(2)}%` : '—'],
+          ['最大异动', mover ? `${mover.symbol} ${signedPct(mover.change)}` : '—', mover ? (mover.change >= 0 ? 'up' : 'down') : '', mover ? mover.name : '—'],
+        ].map(([label, value, cls, note]) => (
+          <div className="stat-card as-kpi" key={label}>
+            <div className="label">{label}</div>
+            <div className={`stat-val ${cls}`}>{value}</div>
+            <div className="as-kpi-note">{note}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="as-tools">
+        <input
+          className="as-search"
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="搜索代码 / 名称 / 属性"
+          aria-label="搜索资产"
+        />
+        <div className="as-levels" role="group" aria-label="监控级别">
+          {AS_LEVELS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`as-chip ${level === key ? 'on' : ''}`}
+              onClick={() => setLevel(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="as-updated">
+          行情 {data.updatedAt ? clock(new Date(data.updatedAt).getTime()) : '—'}
+          {data.available === false ? ' · 暂不可用' : data.stale ? ' · 延迟' : ''}
+        </span>
+        <button type="button" className="as-refresh" onClick={onReload} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+
+      {err ? <div className="err">{err}</div> : null}
+
+      {groups.map((g) => (
+        <section className="as-block" key={g.key}>
+          <div className="bt-sec-head">
+            <h2>{g.label}</h2>
+            <span>{g.note}</span>
+            <span className={`as-group-avg ${g.avg == null ? '' : g.avg >= 0 ? 'up' : 'down'}`}>
+              {g.items.length} 个 · 均值 {signedPct(g.avg)}
+            </span>
+          </div>
+          <div className="as-table-wrap">
+            <table className="coin-table as-table">
+              <thead>
+                <tr>
+                  <th>资产</th>
+                  <th className="as-num">现价</th>
+                  <th className="as-num">1日</th>
+                  <th className="as-num">1周</th>
+                  <th className="as-num">1月</th>
+                  <th className="as-num">成交额</th>
+                  <th className="as-num">波动D</th>
+                  <th>属性</th>
+                </tr>
+              </thead>
+              <tbody>
+                {g.items.map((i) => <AssetRow item={i} key={i.symbol} />)}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+
+      {!groups.length ? (
+        <div className="empty">
+          <h2>没有匹配的资产</h2>
+          <p>换个代码、名称或属性关键词。</p>
+        </div>
+      ) : null}
+
+      <section className="as-notes">
+        <div className="bt-eyebrow">口径与边界</div>
+        <ul>
+          <li>股票 / ETF 为最近交易日涨跌，币圈为 24h；指数、外汇与利率只表示报价方向。</li>
+          <li>成交额缺失的资产（指数、外汇、利率、部分期货）显示为 —，不按 0 处理。</li>
+          <li>资产清单是静态配置；排名、热门发现、滚动相关性与行为画像还没接入。</li>
+          <li>属性标签是研究假设，不是回测结论；涨跌颜色只表示方向。</li>
+        </ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>源 TradingView 快照 · 每 30 秒刷新 · 配置 api/config/assets.json</span>
+        <span>{s.quoted ?? 0}/{s.total ?? all.length} 有报价</span>
+      </div>
+    </div>
+  );
+}
+
+const RS_STATE_CLASS = { up: 'up', down: 'down', hot: 'warn', cold: 'cold', compression: 'cool', range: '' };
+
+function rsFix(v, digits = 2) {
+  return v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(digits);
+}
+
+function rsWin(v) {
+  return v == null ? '—' : `${(Number(v) * 100).toFixed(0)}%`;
+}
+
+function rsAvg(v) {
+  return v == null ? '—' : signedPct(Number(v) * 100);
+}
+
+function rsEnvText(env) {
+  if (env === 'support') return '环境支持';
+  if (env === 'against') return '环境相反';
+  return '环境中性';
+}
+
+function rsCorrClass(v) {
+  if (v == null) return 'na';
+  if (v >= 0.6) return 'p3';
+  if (v >= 0.25) return 'p2';
+  if (v > -0.25) return 'p0';
+  if (v > -0.6) return 'n2';
+  return 'n3';
+}
+
+function ResearchView({ data, err, loading, busy, onReload }) {
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">拉取日线历史并计算规律… 首次可能需要十几秒</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>研究模块加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>历史行情不足</h2>
+          <p>{data.error || '至少需要 3 个资产的历史数据。'}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+
+  const regime = data.regime || {};
+  const assets = data.assets || [];
+  const patterns = data.patterns || [];
+  const similarity = data.similarity || [];
+  const opps = data.opportunities || [];
+  const corr = data.correlations || { labels: [], m30: [], m90: [] };
+  const patternLabel = {};
+  patterns.forEach((p) => { patternLabel[p.key] = p.label; });
+  const updated = data.updatedAt ? data.updatedAt.replace('T', ' ').slice(0, 16) : '—';
+
+  return (
+    <div className="simple-main bt-page rs-page">
+      <section className="as-hero rs-hero">
+        <div>
+          <div className="bt-eyebrow">规律观察 / OPPORTUNITY RESEARCH</div>
+          <h1>先看样本，再谈方向</h1>
+          <p className="bt-sub">
+            用 12 个核心资产的日线，统计当前状态在历史上出现后的 1/3/5/10 日表现，
+            并把仍在触发的规律整理成观察清单。日线口径，不含 8H/4H、期权与 OI。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">资产 {data.window?.assets}</span>
+            <span className="bt-tag">{data.window?.from} ~ {data.window?.to}</span>
+            <span className="bt-tag">前瞻 5 / 10 日</span>
+            <span className="bt-tag warn">描述性统计</span>
+          </div>
+        </div>
+        <aside className={`rs-regime rs-regime-${regime.key || 'neutral'}`}>
+          <div className="bt-eyebrow">当前环境</div>
+          <div className="rs-regime-label">{regime.label || '待确认'}</div>
+          <ul>
+            {(regime.reasons || []).map((r) => <li key={r}>{r}</li>)}
+          </ul>
+          <div className="rs-regime-corr">
+            BTC–QQQ 30D 相关 <b>{rsFix(regime.btcQqqCorr30)}</b>
+          </div>
+        </aside>
+      </section>
+
+      <section className="rs-block">
+        <div className="bt-sec-head">
+          <h2>当前状态</h2>
+          <span>由均线、区间位置、RSI 与波动分位组合判定</span>
+        </div>
+        <div className="as-table-wrap">
+          <table className="coin-table as-table rs-table rs-assets">
+            <thead>
+              <tr>
+                <th>资产</th>
+                <th>状态</th>
+                <th className="as-num">1D</th>
+                <th className="as-num">5D</th>
+                <th className="as-num">20D</th>
+                <th>20 日位置</th>
+                <th className="as-num">RSI</th>
+                <th className="as-num">量比</th>
+                <th className="as-num">ATR 分位</th>
+                <th>触发规律</th>
+              </tr>
+            </thead>
+            <tbody>
+              {assets.map((a) => {
+                const pos = a.rangePos20 == null ? null : Math.max(0, Math.min(100, a.rangePos20 * 100));
+                return (
+                  <tr key={a.symbol}>
+                    <td className="as-asset">
+                      <span className="as-sym">{a.symbol}</span>
+                      <span className="as-name">{a.name}</span>
+                    </td>
+                    <td>
+                      <span className={`rs-state ${RS_STATE_CLASS[a.state?.key] || ''}`}>{a.state?.label || '—'}</span>
+                    </td>
+                    <td className={`as-num ${a.ret1 > 0 ? 'up' : a.ret1 < 0 ? 'down' : ''}`}>{signedPct((a.ret1 ?? 0) * 100)}</td>
+                    <td className={`as-num ${a.ret5 > 0 ? 'up' : a.ret5 < 0 ? 'down' : ''}`}>{signedPct((a.ret5 ?? 0) * 100)}</td>
+                    <td className={`as-num as-dim ${a.ret20 > 0 ? 'up' : a.ret20 < 0 ? 'down' : ''}`}>{signedPct((a.ret20 ?? 0) * 100)}</td>
+                    <td>
+                      <div className="rs-pos" title={pos == null ? '—' : `区间位置 ${pos.toFixed(0)}%`}>
+                        <i style={{ left: `${pos == null ? 50 : pos}%`, opacity: pos == null ? 0.2 : 1 }} />
+                      </div>
+                    </td>
+                    <td className="as-num as-dim">{rsFix(a.rsi, 1)}</td>
+                    <td className="as-num as-dim">{a.volRatio == null ? '—' : `${rsFix(a.volRatio)}x`}</td>
+                    <td className="as-num as-dim">{rsWin(a.atrPctile)}</td>
+                    <td>
+                      <div className="rs-fired">
+                        {(a.fired || []).slice(0, 2).map((k) => <span className="rs-fired-tag" key={k}>{patternLabel[k] || k}</span>)}
+                        {(a.fired || []).length > 2 ? <span className="rs-fired-more">+{(a.fired || []).length - 2}</span> : null}
+                        {!(a.fired || []).length ? <span className="rs-fired-none">—</span> : null}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="rs-block">
+        <div className="bt-sec-head">
+          <h2>规律库</h2>
+          <span>跨资产合并样本 · 计数按 10 日间隔去重 · 次日开盘入场</span>
+        </div>
+        <div className="as-table-wrap">
+          <table className="coin-table as-table rs-table">
+            <thead>
+              <tr>
+                <th>规律</th>
+                <th className="as-num">样本</th>
+                <th className="as-num">5 日胜率</th>
+                <th className="as-num">5 日平均</th>
+                <th className="as-num">10 日平均</th>
+                <th className="as-num">MFE / MAE 5日</th>
+                <th className="as-num">训练 / 验证</th>
+                <th>当前触发</th>
+              </tr>
+            </thead>
+            <tbody>
+              {patterns.map((p) => (
+                <tr key={p.key} className={p.currentAssets?.length ? 'rs-hit' : undefined}>
+                  <td className="rs-pattern">{p.label}</td>
+                  <td className="as-num">{p.samples}</td>
+                  <td className="as-num">{rsWin(p.win5)}</td>
+                  <td className={`as-num ${p.avg5 > 0 ? 'up' : p.avg5 < 0 ? 'down' : ''}`}>{rsAvg(p.avg5)}</td>
+                  <td className={`as-num as-dim ${p.avg10 > 0 ? 'up' : p.avg10 < 0 ? 'down' : ''}`}>{rsAvg(p.avg10)}</td>
+                  <td className="as-num as-dim">{rsAvg(p.mfe5)} / {rsAvg(p.mae5)}</td>
+                  <td className="as-num as-dim">{rsWin(p.trainWin5)} / {rsWin(p.testWin5)}</td>
+                  <td>
+                    <div className="rs-fired">
+                      {(p.currentAssets || []).map((s) => <span className="rs-fired-tag on" key={s}>{s}</span>)}
+                      {!(p.currentAssets || []).length ? <span className="rs-fired-none">—</span> : null}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="bt-footnote">
+          胜率是 5 日后收益为正的占比；MFE / MAE 为持仓期内最大有利 / 不利波动。
+          “训练 / 验证”按时间 7:3 切分，用来看规律是否只在某一段有效。
+        </p>
+      </section>
+
+      <section className="rs-block">
+        <div className="bt-sec-head">
+          <h2>历史相似状态</h2>
+          <span>近 250 日 z-score 距离最近的 40 个交易日 · 与当前至少间隔 10 日</span>
+        </div>
+        <div className="rs-sim-grid">
+          {similarity.map((s) => {
+            const upPct = (Number(s.upFirst ?? 0) * 100).toFixed(1);
+            const downPct = (Number(s.downFirst ?? 0) * 100).toFixed(1);
+            const flatPct = (Number(s.flat ?? 0) * 100).toFixed(1);
+            return (
+              <div className="rs-sim" key={s.symbol}>
+                <div className="rs-sim-top">
+                  <b>{s.symbol}</b>
+                  <span>{s.name}</span>
+                  <i>{s.matches} 个样本</i>
+                </div>
+                <div className="rs-sim-stats">
+                  <div>
+                    <span>5 日胜率</span>
+                    <b>{rsWin(s.win5)}</b>
+                  </div>
+                  <div>
+                    <span>5 日平均</span>
+                    <b className={s.avg5 > 0 ? 'up' : s.avg5 < 0 ? 'down' : ''}>{rsAvg(s.avg5)}</b>
+                  </div>
+                  <div>
+                    <span>先涨 / 先跌 / 无方向</span>
+                    <b>{upPct}% / {downPct}% / {flatPct}%</b>
+                  </div>
+                  <div>
+                    <span>MFE / MAE</span>
+                    <b>{rsAvg(s.mfe5)} / {rsAvg(s.mae5)}</b>
+                  </div>
+                </div>
+                <div className="rs-sim-feats">
+                  <span>1D {signedPct((s.features?.ret1 ?? 0) * 100)}</span>
+                  <span>5D {signedPct((s.features?.ret5 ?? 0) * 100)}</span>
+                  <span>位置 {rsWin(s.features?.rangePos20)}</span>
+                  <span>RSI {rsFix(s.features?.rsi, 0)}</span>
+                </div>
+                <ul className="rs-sim-recent">
+                  {s.recent.map((m) => (
+                    <li key={m.date}>
+                      <span>{m.date}</span>
+                      <em className={m.fwd5 > 0 ? 'up' : 'down'}>{rsAvg(m.fwd5)}</em>
+                      <i>d {rsFix(m.dist, 1)}</i>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
+        <p className="bt-footnote">
+          相似度只用信号日已知的收益、区间位置、量比、RSI 与 ATR；
+          前视收益从下一交易日开盘算起。样本是历史类比，不是概率承诺。
+        </p>
+      </section>
+
+      <div className="rs-two">
+        <section className="rs-block">
+          <div className="bt-sec-head">
+            <h2>跨市场相关</h2>
+            <span>30 日收益率相关 · US10Y 为收益率变化</span>
+          </div>
+          <div className="rs-matrix-wrap">
+            <table className="rs-matrix">
+              <thead>
+                <tr>
+                  <th />
+                  {(corr.labels || []).map((l) => <th key={l}>{l}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {(corr.labels || []).map((rowKey, ri) => (
+                  <tr key={rowKey}>
+                    <th>{rowKey}</th>
+                    {(corr.m30?.[ri] || []).map((v, ci) => (
+                      <td
+                        key={corr.labels[ci]}
+                        className={`rs-c ${rsCorrClass(v)}`}
+                        title={`${rowKey} / ${corr.labels[ci]} · 30D ${rsFix(v)} · 90D ${rsFix(corr.m90?.[ri]?.[ci])}`}
+                      >
+                        {v == null ? '—' : rsFix(v)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="bt-footnote">
+            BTC 与 QQQ 90 日相关 {rsFix(corr.btcQqq90)}；相关性会随行情阶段变化，不能当成固定常数。
+          </p>
+        </section>
+
+        <section className="rs-block">
+          <div className="bt-sec-head">
+            <h2>机会清单</h2>
+            <span>当前触发 × 历史优势 × 样本量 × 环境一致度</span>
+          </div>
+          {opps.length ? (
+            <div className="as-table-wrap">
+              <table className="coin-table as-table rs-table rs-opps">
+                <thead>
+                  <tr>
+                    <th>资产</th>
+                    <th>规律</th>
+                    <th>方向</th>
+                    <th className="as-num">样本</th>
+                    <th className="as-num">5 日胜率</th>
+                    <th className="as-num">5 日平均</th>
+                    <th>环境</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {opps.map((o) => (
+                    <tr key={`${o.symbol}-${o.patternKey}`}>
+                      <td className="as-asset">
+                        <span className="as-sym">{o.symbol}</span>
+                        <span className="as-name">{o.name}</span>
+                      </td>
+                      <td className="rs-pattern">{o.patternLabel}</td>
+                      <td><span className={`rs-dir ${o.direction}`}>{o.direction === 'long' ? '偏多' : '偏空'}</span></td>
+                      <td className="as-num as-dim">{o.samples}{o.basis === 'pooled' ? '*' : ''}</td>
+                      <td className="as-num">{rsWin(o.win5)}</td>
+                      <td className={`as-num ${o.avg5 > 0 ? 'up' : o.avg5 < 0 ? 'down' : ''}`}>{rsAvg(o.avg5)}</td>
+                      <td><span className={`rs-env ${o.env}`}>{rsEnvText(o.env)}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty">
+              <h2>当前没有达到门槛的机会</h2>
+              <p>需要规律正在触发、单资产样本 ≥8、5 日平均幅度 ≥0.15%。</p>
+            </div>
+          )}
+          <p className="bt-footnote">
+            * 单资产样本不足 8 时退回跨资产合并统计。清单只按历史统计排序，
+            不是交易信号；未计成本、滑点与容量。
+          </p>
+        </section>
+      </div>
+
+      <section className="as-notes">
+        <div className="bt-eyebrow">口径与边界</div>
+        <ul>
+          {(data.notes || []).map((n) => <li key={n}>{n}</li>)}
+          <li>历史数据来源：Nasdaq 日线、FRED 日度序列、Binance 现货日线；本模块不依赖实时轮询。</li>
+          <li>规律库是描述性统计，存在多重检验与样本重叠风险；不要把它当成胜率保证。</li>
+        </ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>源 Nasdaq / FRED / Binance · 日线 · 更新 {updated} UTC</span>
+        <button type="button" className="as-refresh" onClick={onReload} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const LB_REGIME_TEXT = {
+  trend_up: '趋势上行',
+  trend_down: '趋势下行',
+  extreme: '极端',
+  compression: '波动压缩',
+  range: '震荡',
+};
+const LB_STATE_CLASS = {
+  trend_up: 'up',
+  trend_down: 'down',
+  extreme: 'warn',
+  compression: 'cool',
+  range: '',
+};
+const LB_LEVEL_CLASS = { 优先: 'pri', 适合: 'sec', 条件: 'con', 期权: 'opt', 期货: 'fut' };
+
+function lbR(v, digits = 2) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  const n = Number(v);
+  const d = Math.abs(n) < 0.01 && n !== 0 ? 3 : digits;
+  return `${n > 0 ? '+' : ''}${n.toFixed(d)}R`;
+}
+
+function lbNum(v, digits = 2) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  return Number(v).toFixed(digits);
+}
+
+function lbPct(v, digits = 1) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  return `${(Number(v) * 100).toFixed(digits)}%`;
+}
+
+function lbDirText(dir) {
+  return dir === 'short' ? '做空' : dir === 'long' ? '做多' : '—';
+}
+
+function LibraryView({ data, err, loading, busy, onReload }) {
+  const [selId, setSelId] = useState('s01');
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">加载策略库、回测与状态过滤…</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>策略库加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  if (!data.available) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>历史行情不足</h2>
+          <p>{data.error || '至少需要 3 个资产的日线历史。'}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+
+  const strategies = data.strategies || [];
+  const selStrategy = strategies.find((s) => s.id === selId) || strategies[0];
+  const opps = data.opportunities || [];
+  const recent = data.recentSignals || [];
+  const matrix = data.matrix || { columns: [], rows: [] };
+  const summary = data.summary || {};
+  const updated = data.updatedAt ? new Date(data.updatedAt).toISOString().replace('T', ' ').slice(0, 16) : '—';
+  const weakToday = [];
+  for (const s of strategies) {
+    for (const c of s.current || []) {
+      if (!(c.expR > 0 && c.trades >= 8)) {
+        weakToday.push({ ...c, strategyId: s.id, strategyName: s.name });
+      }
+    }
+  }
+  const f = selStrategy && selStrategy.stats ? selStrategy.stats.filtered : null;
+  const all = selStrategy && selStrategy.stats ? selStrategy.stats.all : null;
+  const byAsset = selStrategy ? selStrategy.byAsset || [] : [];
+  const current = selStrategy ? selStrategy.current || [] : [];
+  const recentOwn = selStrategy ? selStrategy.recent || [] : [];
+  const ev = selStrategy ? selStrategy.evidence : null;
+  const evidenceRows = ev
+    ? [
+      ['OI 方向（延续 + 反转）', ev.quadrant],
+      ['背离反转', ev.fade],
+      ['全部判断', ev.allJudgment],
+    ].filter(([, v]) => v)
+    : [];
+
+  return (
+    <div className="simple-main bt-page lb-page">
+      <section className="as-hero lb-hero">
+        <div>
+          <div className="bt-eyebrow">策略组 / GLOBAL STRATEGY LIBRARY</div>
+          <h1>策略模板 × 资产 × 市场状态</h1>
+          <p className="bt-sub">
+            把策略做成模板，再按资产属性和市场状态筛选，而不是为每个资产写死一套规则。
+            第一版覆盖 {data.universe?.length || 0} 个日线资产、10 个模板；同一资产同一策略不重叠，
+            统计含 5bp/边成本与样本外切分。日线口径，8H/4H、期权与事件数据待接入。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">{summary.templates ?? strategies.length} 模板</span>
+            <span className="bt-tag">{data.universe?.length || 0} 资产日线</span>
+            <span className="bt-tag">{data.window?.from} ~ {data.window?.to}</span>
+            <span className="bt-tag">S01–S10</span>
+            <span className="bt-tag warn">研究口径，非实时信号</span>
+          </div>
+        </div>
+        <div className="lb-summary">
+          <div className="lb-sum"><i>已回测模板</i><b>{summary.tested ?? '—'}</b></div>
+          <div className="lb-sum"><i>历史正优势</i><b className="up">{summary.positive ?? '—'}</b></div>
+          <div className="lb-sum"><i>今日候选</i><b className={summary.signals ? 'up' : ''}>{summary.signals ?? 0}</b></div>
+          <div className="lb-sum"><i>外部证据</i><b className="as-dim">{summary.external ?? 0}</b></div>
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>当前市场状态</h2>
+          <span>多状态可叠加；策略只在适配状态评估，标签按 极端 &gt; 趋势 &gt; 压缩 &gt; 震荡 取主状态</span>
+        </div>
+        <div className="lb-chips">
+          {(data.regimes || []).map((r) => (
+            <div className={`lb-chip ${LB_STATE_CLASS[r.label] || ''}`} key={r.symbol}>
+              <span className="lb-chip-sym">{r.symbol}</span>
+              <span className="lb-chip-state">{LB_REGIME_TEXT[r.label] || r.label}</span>
+              <span className={`lb-chip-ret ${r.ret5 > 0 ? 'up' : r.ret5 < 0 ? 'down' : 'as-dim'}`}>
+                {signedPct((r.ret5 ?? 0) * 100)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="lb-main">
+        <div className="bt-block lb-list">
+          <div className="bt-sec-head">
+            <h2>策略模板</h2>
+            <span>点击查看规则、分资产表现与今日触发</span>
+          </div>
+          <div className="as-table-wrap">
+            <table className="coin-table as-table lb-table">
+              <thead>
+                <tr>
+                  <th>策略</th>
+                  <th className="as-num">交易</th>
+                  <th className="as-num">胜率</th>
+                  <th className="as-num">期望</th>
+                  <th className="as-num">PF</th>
+                  <th className="as-num">验证</th>
+                  <th className="as-num">近90D</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {strategies.map((s) => {
+                  const st = s.stats ? s.stats.filtered : null;
+                  const test = s.stats ? s.stats.test.testExpR : null;
+                  const last90 = s.stats ? s.stats.recent90.expR : null;
+                  return (
+                    <tr
+                      key={s.id}
+                      className={s.id === (selStrategy && selStrategy.id) ? 'is-sel' : ''}
+                      onClick={() => setSelId(s.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelId(s.id); }
+                      }}
+                      tabIndex={0}
+                      aria-selected={s.id === (selStrategy && selStrategy.id)}
+                    >
+                      <td>
+                        <div className="lb-st-name">
+                          <span className="lb-st-id">{s.id.toUpperCase()}</span>
+                          <span>{s.name}</span>
+                        </div>
+                        <span className="lb-st-cat">{s.category}</span>
+                      </td>
+                      <td className="as-num">{st ? st.trades : '—'}</td>
+                      <td className="as-num">{lbPct(st && st.win)}</td>
+                      <td className={`as-num ${st && st.expR > 0 ? 'up' : st && st.expR < 0 ? 'down' : ''}`}>{lbR(st && st.expR)}</td>
+                      <td className="as-num as-dim">{lbNum(st && st.pf)}</td>
+                      <td className={`as-num as-dim ${test > 0 ? 'up' : test < 0 ? 'down' : ''}`}>{lbR(test)}</td>
+                      <td className={`as-num as-dim ${last90 > 0 ? 'up' : last90 < 0 ? 'down' : ''}`}>{lbR(last90)}</td>
+                      <td><span className={`lb-status ${s.status.key}`}>{s.status.label}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bt-block lb-detail">
+          {selStrategy ? (
+            <>
+              <div className="lb-detail-head">
+                <div>
+                  <span className="bt-eyebrow">{selStrategy.id.toUpperCase()} · {selStrategy.category}</span>
+                  <h3>{selStrategy.name}</h3>
+                </div>
+                <span className={`lb-status ${selStrategy.status.key}`}>{selStrategy.status.label}</span>
+              </div>
+              <p className="lb-desc">{selStrategy.desc}</p>
+              <div className="bt-tags">
+                {(selStrategy.regimes || []).map((r) => <span className="bt-tag" key={r}>{LB_REGIME_TEXT[r] || r}</span>)}
+                {!(selStrategy.regimes || []).length ? <span className="bt-tag">全状态</span> : null}
+                <span className="bt-tag">{selStrategy.timeframes.join(' / ')}</span>
+                <span className="bt-tag">{selStrategy.data}</span>
+                <span className="bt-tag">{selStrategy.direction}</span>
+              </div>
+
+              {selStrategy.stats ? (
+                <>
+                  <div className="lb-kpis">
+                    <div className="lb-kpi"><i>过滤后交易</i><b>{f.trades}</b></div>
+                    <div className="lb-kpi"><i>胜率</i><b>{lbPct(f.win)}</b></div>
+                    <div className="lb-kpi"><i>期望</i><b className={f.expR > 0 ? 'up' : f.expR < 0 ? 'down' : ''}>{lbR(f.expR)}</b></div>
+                    <div className="lb-kpi"><i>PF</i><b>{lbNum(f.pf)}</b></div>
+                    <div className="lb-kpi"><i>最大回撤</i><b className="down">{f.maxDDR != null ? lbR(f.maxDDR) : '—'}</b></div>
+                    <div className="lb-kpi"><i>验证 / 近90D</i><b>{lbR(selStrategy.stats.test.testExpR)} / {lbR(selStrategy.stats.recent90.expR)}</b></div>
+                  </div>
+                  <p className="lb-kpi-note">
+                    未过滤同策略共 {all.trades} 笔、期望 {lbR(all.expR)}、胜率 {lbPct(all.win)}；
+                    状态过滤统计是同一非重叠交易序列的子集，约 {lbNum(f.tradesPerMonth, 1)} 笔/月。
+                    验证集 {selStrategy.stats.test.testTrades} 笔，近 90 日 {selStrategy.stats.recent90.trades} 笔。
+                  </p>
+                </>
+              ) : null}
+
+              {evidenceRows.length ? (
+                <div className="lb-evidence">
+                  <div className="bt-eyebrow">既有证据 · 5m 事件级回测</div>
+                  <div className="lb-ev-rows">
+                    {evidenceRows.map(([label, v]) => (
+                      <div className="lb-ev-row" key={label}>
+                        <span className="lb-ev-label">{label}</span>
+                        <b>{v.trades} 笔</b>
+                        <b>{lbPct(v.winRate)}</b>
+                        <b className={v.avgR > 0 ? 'up' : 'down'}>{lbR(v.avgR)}</b>
+                        <b>PF {lbNum(v.pf)}</b>
+                        <b className="as-dim">DD {lbR(v.maxDdR)}</b>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="lb-muted">来源 backtest-results/judgment/judgment-strategy.json；5m 入场、不是本页日线重算。</p>
+                </div>
+              ) : null}
+
+              <div className="lb-rules">
+                <div>
+                  <h4>入场</h4>
+                  <ul>{(selStrategy.entry || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                </div>
+                <div>
+                  <h4>退出</h4>
+                  <ul>{(selStrategy.exit || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                  <h4>失效</h4>
+                  <ul>{(selStrategy.invalidation || []).map((x) => <li key={x}>{x}</li>)}</ul>
+                </div>
+              </div>
+
+              {selStrategy.params.note ? (
+                <div className="lb-params"><span>{selStrategy.params.note}</span></div>
+              ) : (
+                <div className="lb-params">
+                  <span>止损 {selStrategy.params.stopATR} ATR</span>
+                  <span>目标 {selStrategy.params.targetR}R</span>
+                  <span>最长 {selStrategy.params.maxBars} 根</span>
+                  <span>成本 {selStrategy.params.costPerSideBp}bp / 边</span>
+                  {selStrategy.params.gapATR ? <span>跳空阈值 {selStrategy.params.gapATR} ATR</span> : null}
+                  {selStrategy.params.regimeLag ? <span>状态滞后 {selStrategy.params.regimeLag} 根</span> : null}
+                </div>
+              )}
+
+              {byAsset.length ? (
+                <div className="lb-sub">
+                  <h4>分资产表现</h4>
+                  <div className="as-table-wrap">
+                    <table className="coin-table as-table lb-asset-table">
+                      <thead>
+                        <tr>
+                          <th>资产</th>
+                          <th className="as-num">交易</th>
+                          <th className="as-num">胜率</th>
+                          <th className="as-num">期望</th>
+                          <th className="as-num">PF</th>
+                          <th className="as-num">最大回撤</th>
+                          <th className="as-num">验证</th>
+                          <th className="as-num">近90D</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {byAsset.map((a) => (
+                          <tr key={a.symbol}>
+                            <td className="as-asset"><span className="as-sym">{a.symbol}</span><span className="as-name">{a.name}</span></td>
+                            <td className="as-num">{a.trades}</td>
+                            <td className="as-num">{lbPct(a.win)}</td>
+                            <td className={`as-num ${a.expR > 0 ? 'up' : a.expR < 0 ? 'down' : ''}`}>{lbR(a.expR)}</td>
+                            <td className="as-num as-dim">{lbNum(a.pf)}</td>
+                            <td className="as-num as-dim">{a.maxDDR != null ? lbR(a.maxDDR) : '—'}</td>
+                            <td className={`as-num as-dim ${a.testExpR > 0 ? 'up' : a.testExpR < 0 ? 'down' : ''}`}>{lbR(a.testExpR)}</td>
+                            <td className={`as-num as-dim ${a.recent90ExpR > 0 ? 'up' : a.recent90ExpR < 0 ? 'down' : ''}`}>{lbR(a.recent90ExpR)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="lb-sub">
+                <h4>今日触发</h4>
+                {current.length ? (
+                  <div className="lb-now-grid">
+                    {current.map((c) => (
+                      <div className={`lb-now ${c.direction}`} key={c.symbol}>
+                        <div className="lb-now-top">
+                          <b>{c.symbol}</b>
+                          <span>{c.name}</span>
+                          <span className={`rs-dir ${c.direction}`}>{lbDirText(c.direction)}</span>
+                        </div>
+                        <div className="lb-now-meta">
+                          参考 {lbNum(c.close)} · 止损 {lbNum(c.stop)} · 目标 {lbNum(c.target)}
+                        </div>
+                        <div className="lb-now-meta">
+                          历史 {c.trades} 笔 · 期望 <span className={c.expR > 0 ? 'up' : 'down'}>{lbR(c.expR)}</span>
+                          {' '}· 环境 {LB_REGIME_TEXT[c.regime] || c.regime || '—'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="lb-muted">该模板今日没有触发。</p>
+                )}
+              </div>
+
+              {recentOwn.length ? (
+                <div className="lb-sub">
+                  <h4>近期触发记录（20 根内）</h4>
+                  <div className="lb-recent">
+                    {recentOwn.map((r) => (
+                      <span className="lb-recent-item" key={r.symbol}>
+                        <b>{r.symbol}</b> {lbDirText(r.direction)} · {r.date} · {r.daysAgo === 0 ? '今日' : `${r.daysAgo} 日前`} · 样本 {r.trades || '—'}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>策略 × 资产适配矩阵</h2>
+          <span>研究优先级，不是已验证的收益排名；条件/期权/期货表示需要额外数据或市场环境</span>
+        </div>
+        <div className="as-table-wrap">
+          <table className="coin-table lb-matrix">
+            <thead>
+              <tr>
+                <th>策略类别</th>
+                {matrix.columns.map((c) => <th key={c}>{c}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {matrix.rows.map((row) => (
+                <tr key={row.category}>
+                  <td className="lb-mx-cat">{row.category}</td>
+                  {row.levels.map((lv, i) => (
+                    <td key={`${row.category}-${matrix.columns[i] || i}`}>
+                      <span className={`lb-lv ${LB_LEVEL_CLASS[lv] || ''}`}>{lv}</span>
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="bt-block">
+        <div className="bt-sec-head">
+          <h2>今日候选</h2>
+          <span>当日触发 + 单资产样本 ≥8 + 历史期望为正，才进入候选</span>
+        </div>
+        {opps.length ? (
+          <div className="as-table-wrap">
+            <table className="coin-table as-table lb-opps">
+              <thead>
+                <tr>
+                  <th>策略</th>
+                  <th>资产</th>
+                  <th>方向</th>
+                  <th className="as-num">参考价</th>
+                  <th className="as-num">止损</th>
+                  <th className="as-num">目标</th>
+                  <th className="as-num">样本</th>
+                  <th className="as-num">期望</th>
+                  <th>环境</th>
+                </tr>
+              </thead>
+              <tbody>
+                {opps.map((o) => (
+                  <tr key={`${o.strategyId}-${o.symbol}`}>
+                    <td className="lb-st-cat">{o.strategyId.toUpperCase()} · {o.strategyName}</td>
+                    <td className="as-asset"><span className="as-sym">{o.symbol}</span><span className="as-name">{o.name}</span></td>
+                    <td><span className={`rs-dir ${o.direction}`}>{lbDirText(o.direction)}</span></td>
+                    <td className="as-num">{lbNum(o.close)}</td>
+                    <td className="as-num as-dim">{lbNum(o.stop)}</td>
+                    <td className="as-num as-dim">{lbNum(o.target)}</td>
+                    <td className="as-num as-dim">{o.trades}</td>
+                    <td className={`as-num ${o.expR > 0 ? 'up' : 'down'}`}>{lbR(o.expR)}</td>
+                    <td><span className="lb-regime-tag">{LB_REGIME_TEXT[o.regime] || o.regime || '—'}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty">
+            <h2>今日没有满足门槛的候选</h2>
+            <p>只把当前触发且该资产历史期望为正的模板列入候选，避免用弱优势信号充数。</p>
+            {weakToday.length ? (
+              <div className="lb-weak">
+                {weakToday.map((w) => (
+                  <span key={`${w.strategyId}-${w.symbol}`}>
+                    {w.strategyId.toUpperCase()} {w.symbol} {lbDirText(w.direction)} · 历史期望 {lbR(w.expR)}（{w.trades || 0} 笔）
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </section>
+
+      {recent.length ? (
+        <section className="bt-block">
+          <div className="bt-sec-head">
+            <h2>近 10 日触发</h2>
+            <span>历史记录；触发时点已过，不是可执行信号</span>
+          </div>
+          <div className="as-table-wrap">
+            <table className="coin-table as-table lb-recent-table">
+              <thead>
+                <tr>
+                  <th>策略</th>
+                  <th>资产</th>
+                  <th>方向</th>
+                  <th>日期</th>
+                  <th className="as-num">距今</th>
+                  <th className="as-num">样本</th>
+                  <th className="as-num">期望</th>
+                  <th>环境</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((r) => (
+                  <tr key={`${r.strategyId}-${r.symbol}-${r.date}`}>
+                    <td className="lb-st-cat">{r.strategyId.toUpperCase()} · {r.strategyName}</td>
+                    <td className="as-asset"><span className="as-sym">{r.symbol}</span><span className="as-name">{r.name}</span></td>
+                    <td><span className={`rs-dir ${r.direction}`}>{lbDirText(r.direction)}</span></td>
+                    <td className="as-dim">{r.date}</td>
+                    <td className="as-num as-dim">{r.daysAgo === 0 ? '今日' : `${r.daysAgo} 日`}</td>
+                    <td className="as-num as-dim">{r.trades || '—'}</td>
+                    <td className={`as-num ${r.expR > 0 ? 'up' : r.expR < 0 ? 'down' : ''}`}>{lbR(r.expR)}</td>
+                    <td><span className={`rs-state ${LB_STATE_CLASS[r.regime] || ''}`}>{LB_REGIME_TEXT[r.regime] || r.regime || '—'}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      <section className="as-notes">
+        <div className="bt-eyebrow">口径与边界</div>
+        <ul>
+          {(data.notes || []).map((n) => <li key={n}>{n}</li>)}
+          <li>历史数据来源：Nasdaq 日线、Binance 现货日线，复用「研究」模块的 12h 历史缓存。</li>
+          <li>适配矩阵来自策略设计，不是回测结论；任何资产上的实际优势以分资产统计为准。</li>
+        </ul>
+      </section>
+
+      <div className="bt-footer">
+        <span>源 Nasdaq / Binance · 日线 · 更新 {updated} UTC</span>
+        <button type="button" className="as-refresh" onClick={onReload} disabled={busy}>
+          {busy ? '刷新中…' : '刷新'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function HomePage() {
   const [tab, setTab] = useState('radar');
   const [email, setEmail] = useState(DEMO_EMAIL);
@@ -1096,8 +2200,17 @@ export default function HomePage() {
   const [boardMeta, setBoardMeta] = useState(null);
   const [overview, setOverview] = useState(null);
 
-  const [coins, setCoins] = useState([]);
-  const [coinsErr, setCoinsErr] = useState('');
+  const [assets, setAssets] = useState(null);
+  const [assetsErr, setAssetsErr] = useState('');
+  const [assetsLoading, setAssetsLoading] = useState(false);
+
+  const [research, setResearch] = useState(null);
+  const [researchErr, setResearchErr] = useState('');
+  const [researchLoading, setResearchLoading] = useState(false);
+
+  const [library, setLibrary] = useState(null);
+  const [libraryErr, setLibraryErr] = useState('');
+  const [libraryLoading, setLibraryLoading] = useState(false);
 
   const [backtest, setBacktest] = useState(null);
   const [backtestErr, setBacktestErr] = useState('');
@@ -1201,6 +2314,51 @@ export default function HomePage() {
     }
   }, [authHeader, boardWindow, kind, q]);
 
+  const loadAssets = useCallback(async (force = false) => {
+    setAssetsLoading(true);
+    try {
+      const res = await fetch(`/api/v1/assets${force ? '?force=1' : ''}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setAssets(body);
+      setAssetsErr(body.stale && body.error ? `行情快照延迟：${body.error}` : '');
+    } catch (err) {
+      setAssetsErr(err.message || '资产行情加载失败');
+    } finally {
+      setAssetsLoading(false);
+    }
+  }, []);
+
+  const loadResearch = useCallback(async (force = false) => {
+    setResearchLoading(true);
+    try {
+      const res = await fetch(`/api/v1/research${force ? '?force=1' : ''}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setResearch(body);
+      setResearchErr(body.available ? '' : (body.error || '研究数据不可用'));
+    } catch (err) {
+      setResearchErr(err.message || '研究模块加载失败');
+    } finally {
+      setResearchLoading(false);
+    }
+  }, []);
+
+  const loadLibrary = useCallback(async (force = false) => {
+    setLibraryLoading(true);
+    try {
+      const res = await fetch(`/api/v1/strategies${force ? '?force=1' : ''}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setLibrary(body);
+      setLibraryErr(body.available ? '' : (body.error || '策略库数据不可用'));
+    } catch (err) {
+      setLibraryErr(err.message || '策略库加载失败');
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, []);
+
   const loadBacktest = useCallback(async () => {
     setBacktestLoading(true);
     try {
@@ -1253,26 +2411,26 @@ export default function HomePage() {
   useEffect(() => {
     if (tab !== 'global') return undefined;
     let cancelled = false;
-    async function load() {
-      try {
-        const res = await fetch('/api/v1/coins');
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-        if (!cancelled) {
-          setCoins(Array.isArray(body.coins) ? body.coins : []);
-          setCoinsErr('');
-        }
-      } catch (err) {
-        if (!cancelled) setCoinsErr(err.message || '币种加载失败');
-      }
+    async function tick() {
+      if (!cancelled) await loadAssets();
     }
-    load();
-    const id = setInterval(load, 15000);
+    tick();
+    const id = setInterval(tick, 30000);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
-  }, [tab]);
+  }, [tab, loadAssets]);
+
+  useEffect(() => {
+    if (tab !== 'research' || research) return;
+    loadResearch();
+  }, [tab, research, loadResearch]);
+
+  useEffect(() => {
+    if (tab !== 'library' || library) return;
+    loadLibrary();
+  }, [tab, library, loadLibrary]);
 
   async function handleLogin() {
     setLoginBusy(true);
@@ -1404,30 +2562,33 @@ export default function HomePage() {
       ) : null}
 
       {tab === 'global' ? (
-        <div className="simple-main">
-          {coinsErr ? <div className="err">{coinsErr}</div> : null}
-          <section className="col" style={{ overflow: 'auto', height: '100%' }}>
-            <div className="col-head"><h2>全球币种（演示）</h2></div>
-            <table className="coin-table">
-              <thead>
-                <tr>
-                  <th>币种</th><th>名称</th><th>价格</th><th>24h成交量</th><th>涨跌</th>
-                </tr>
-              </thead>
-              <tbody>
-                {coins.map((c) => (
-                  <tr key={c.id}>
-                    <td><TickerLink symbol={c.id} /></td>
-                    <td>{c.name}</td>
-                    <td className="val">{formatPrice(c.price)}</td>
-                    <td>{c.vol24h}</td>
-                    <td className={c.change >= 0 ? 'up' : 'down'}>{formatChange(c.change)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        </div>
+        <AssetView
+          data={assets}
+          err={assetsErr}
+          loading={assetsLoading && !assets}
+          busy={assetsLoading}
+          onReload={() => loadAssets(true)}
+        />
+      ) : null}
+
+      {tab === 'research' ? (
+        <ResearchView
+          data={research}
+          err={researchErr}
+          loading={researchLoading && !research}
+          busy={researchLoading}
+          onReload={() => loadResearch(true)}
+        />
+      ) : null}
+
+      {tab === 'library' ? (
+        <LibraryView
+          data={library}
+          err={libraryErr}
+          loading={libraryLoading && !library}
+          busy={libraryLoading}
+          onReload={() => loadLibrary(true)}
+        />
       ) : null}
 
       {tab === 'macro' || tab === 'fund' ? (

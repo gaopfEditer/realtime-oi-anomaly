@@ -11,3 +11,5 @@ backtest-cache/
 backtest-results/variants/
 backtest-results/validate/
 backtest-results/
+
+.tmp/
