@@ -10,6 +10,10 @@ const { buildStrategyPayload } = require('./strategies');
 const { buildDecisionPayload } = require('./decision');
 const { buildAgentPayload } = require('./agent');
 const { createAgentLlmRouter } = require('./agent-llm');
+const { readLatest, getScanState, runOpportunityScan, startOpportunityScheduler } = require('./opportunity-scan');
+const { analyzeCards } = require('./card-analyst');
+const { readPool, runDailyScreen, getScreenState, startDailyScreenScheduler } = require('./screen-pool');
+const { readHealth, readRange, getRangeState, runRangeBacktest, summarizeHealth, writeHealth } = require('./strategy-backtest');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -3444,6 +3448,100 @@ app.get('/api/v1/decision', async (req, res) => {
   }
 });
 
+app.post('/api/v1/card-agent/analyze', async (req, res) => {
+  try {
+    const out = await analyzeCards(req.body || {});
+    if (dataSource === 'seed') {
+      out.oiSource = 'seed';
+      out.answer = `注意：当前雷达数据源为演示数据，卡片上的 OI 与涨跌来自演示行情；量能和形态按对应周期 K 线计算。\n\n${out.answer || ''}`;
+    } else {
+      out.oiSource = dataSource;
+    }
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/card-agent/cards', async (req, res) => {
+  try {
+    const list = (anomalies || []).slice(0, 24).map((a) => ({
+      symbol: a.symbol,
+      eventLabel: a.eventLabel,
+      lastLine: a.lastLine,
+      side: a.side,
+      pricePct: a.pricePct,
+      oiDeltaPct: a.oiDeltaPct,
+      oiDeltaAbsDisplay: a.oiDeltaAbsDisplay,
+      judgment: a.judgment ? { label: a.judgment.label, type: a.judgment.type } : null,
+    }));
+    return res.json({ timeframe: req.query.timeframe || '15m', cards: list, dataSource });
+  } catch (err) {
+    return res.status(500).json({ error: String(err.message || err), cards: [] });
+  }
+});
+
+app.get('/api/v1/screen/cards', (req, res) => {
+  const pool = readPool();
+  const state = getScreenState();
+  if (!pool) return res.json({ available: false, running: state.running, cards: [], note: '卡片池尚未生成' });
+  return res.json({ ...pool, running: state.running, scanError: state.error });
+});
+
+app.post('/api/v1/screen/run', (req, res) => {
+  const state = getScreenState();
+  if (state.running) return res.status(202).json({ started: false, running: true });
+  runDailyScreen({ force: true }).catch((err) => console.warn('[screen-pool]', err.message));
+  return res.status(202).json({ started: true });
+});
+
+app.get('/api/v1/opportunities', (req, res) => {
+  const latest = readLatest();
+  const state = getScanState();
+  if (!latest) {
+    return res.json({ available: false, running: state.running, progress: state.progress, note: '尚无扫描结果' });
+  }
+  return res.json({ ...latest, running: state.running, progress: state.progress, scanError: state.error });
+});
+
+app.post('/api/v1/opportunities/run', (req, res) => {
+  const state = getScanState();
+  if (state.running) return res.status(202).json({ started: false, running: true, progress: state.progress });
+  runOpportunityScan({ composer: req.query.composer !== '0', force: req.query.force === '1' }).catch((err) => {
+    console.warn('[opportunity-scan]', err.message);
+  });
+  return res.status(202).json({ started: true });
+});
+
+app.get('/api/v1/opportunities/health', (req, res) => {
+  const saved = readHealth();
+  if (saved) return res.json(saved);
+  const latest = readLatest();
+  if (!latest || !latest.recommendations) return res.json({ available: false, note: '尚无回测健康检查' });
+  return res.json(writeHealth(summarizeHealth(latest.recommendations, latest.generatedAtHkt)));
+});
+
+app.get('/api/v1/opportunities/backtest', (req, res) => {
+  const latest = readRange();
+  const state = getRangeState();
+  if (!latest) return res.json({ available: false, running: state.running, progress: state.progress, note: '尚无区间回测' });
+  return res.json({ ...latest, running: state.running, progress: state.progress, error: state.error });
+});
+
+app.post('/api/v1/opportunities/backtest', (req, res) => {
+  const body = req.body || {};
+  const from = body.from || req.query.from;
+  const to = body.to || req.query.to;
+  const symbols = body.symbols || (req.query.symbols ? String(req.query.symbols).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+  const timeframes = body.timeframes || (req.query.timeframes ? String(req.query.timeframes).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
+  const state = getRangeState();
+  if (state.running) return res.status(202).json({ started: false, running: true, progress: state.progress });
+  runRangeBacktest({ from, to, symbols, timeframes }).catch((err) => {
+    console.warn('[range-backtest]', err.message);
+  });
+  return res.status(202).json({ started: true, from, to });
+});
+
 app.get('/api/v1/agent', async (req, res) => {
   try {
     const payload = await buildAgentPayload(req.query.force === '1');
@@ -3904,6 +4002,8 @@ rebuildOverview();
 
 app.listen(PORT, () => {
   console.log(`EzRadar API listening on :${PORT} (VIP_REQUIRED=${VIP_REQUIRED} TZ=${process.env.TZ || 'unset'})`);
+  startOpportunityScheduler();
+  startDailyScreenScheduler();
 });
 
 bootstrap()

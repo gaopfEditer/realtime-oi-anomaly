@@ -1,4 +1,5 @@
 import './globals.css';
+import CardAgentDock from './CardAgentDock';
 
 export const metadata = {
   title: 'EzRadar — OI 异动雷达',
@@ -8,7 +9,10 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body>
+        {children}
+        <CardAgentDock />
+      </body>
     </html>
   );
 }

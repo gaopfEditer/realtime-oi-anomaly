@@ -2,6 +2,38 @@
 
 本地运行的真实数据监控台：Express API + Next.js 前端，数据来自 Binance 公开合约接口（U 本位永续）。核心链路是 **OI / 价格异动扫描 → 热榜 → 异动后观察池 → 双向入场计划**，用于复盘和研究，不构成投资建议。
 
+## 每日选股卡片池
+
+- 页面：`http://localhost:3000/cards`
+- 规则覆盖市场环境、趋势启动、突破回踩、相对强弱、极端反转、缺口，以及交易评估
+- 方向、机会和入场确认分开记录；基本面数据未接入时不编造
+- 结果写入 `api/data/screen-card-pool.json`
+- 接口：`GET /api/v1/screen/cards`，`POST /api/v1/screen/run`
+- API 启动后若当天尚未筛选会自动跑一次，之后每 30 分钟检查日期是否变化
+- 手动执行：`npm run screen:daily`
+
+## 多周期机会扫描
+
+- 加密货币：`15m` / `1h` / `4h` / `1d`
+- 美股、指数、商品、外汇与全球市场：`1h` / `4h` / `1d` / `1w`
+- 规则沿用策略库的趋势、反转、压缩突破、回踩、假突破、量价吸收；缺口回补只用于非加密日线
+- 回测：信号收盘确认，下一根开盘入场，止损 1.5 ATR，目标 2R，单边成本 5bp，时间 7:3 训练/验证
+- 结果写入 `backtest-results/opportunities/latest.json` 与 `latest.md`
+- 页面：`http://localhost:3000/opportunities`
+- 接口：`GET /api/v1/opportunities`，`POST /api/v1/opportunities/run`
+- API 启动后会自动扫描，默认每小时更新并筛选机会，扫描结束后写入策略健康检查
+- 健康检查：`npm run backtest:health`，接口 `GET /api/v1/opportunities/health`
+- 历史区间回测：`npm run backtest:range -- --from 2026-11-01 --to 2026-11-30 --symbols BTC,ETH,QQQ,NVDA`
+- 区间回测接口：`GET /api/v1/opportunities/backtest`，`POST /api/v1/opportunities/backtest`
+- 也可 `npm run scan:opportunities`。`npm run auto` 会在服务未启动时拉起 API/前端，并在结果超过约一小时时补跑
+- 若环境有 `CURSOR_API_KEY`，扫描结束后用 Composer 2.5 复核前列机会；模型只读本轮数字，失败时保留规则结果
+
+```powershell
+npm run test:opportunities
+npm run scan:opportunities
+npm run auto
+```
+
 ## 快速启动
 
 需要 Node.js 18+（当前验证环境 Node 22）。

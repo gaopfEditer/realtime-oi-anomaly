@@ -3655,6 +3655,8 @@ export default function HomePage() {
               {t.label}
             </button>
           ))}
+          <Link className="tab" href="/cards">卡片池</Link>
+          <Link className="tab" href="/opportunities">机会回测</Link>
         </nav>
         {tab === 'radar' ? (
           <span className="top-live">

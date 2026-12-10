@@ -12,6 +12,12 @@
     "test:agent": "node scripts/test-agent.js",
     "test:agent-llm": "node scripts/test-agent-llm.js",
     "test:signals": "node scripts/test-signals.js",
+    "test:opportunities": "node scripts/test-opportunity-scan.js",
+    "scan:opportunities": "node scripts/scan-opportunities.js",
+    "screen:daily": "node scripts/screen-daily.js",
+    "backtest:range": "node scripts/backtest-range.js",
+    "backtest:health": "node scripts/check-strategy-health.js",
+    "auto": "node scripts/run-auto.js",
     "backtest:fetch": "python scripts/backtest/fetch_history.py",
     "backtest:repair": "python scripts/backtest/repair_cache.py",
     "backtest:replay": "node scripts/backtest/replay.js",
@@ -46,5 +52,8 @@
     "monitor",
     "market"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@cursor/sdk": "^1.5.6"
+  }
 }
