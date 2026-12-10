@@ -117,6 +117,10 @@ export default function OpportunitiesPage() {
       </div>
 
       <h2>历史区间回测</h2>
+      <p style={{ color: '#9fb0c7' }}>
+        当前规则：止损 1.6 ATR，目标 2.8R，持有时间延长到原来的 1.8 倍；双边成本超过止损距离 0.08R 的信号跳过。
+        这组参数按 2026-08-20 至 2026-10-15 训练，并用 2026-10-16 至 2026-11-15 核对。
+      </p>
       <form onSubmit={runRange} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
         <label>开始 <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>结束 <input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
@@ -134,7 +138,7 @@ export default function OpportunitiesPage() {
           <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
             <thead>
               <tr>
-                {['策略', '序列', '成交', '合计R', '样本外为正'].map((h) => (
+                {['策略', '序列', '成交', '合计R', '优化前合计R', '样本外为正'].map((h) => (
                   <th key={h} style={{ textAlign: 'left', borderBottom: '1px solid #243044', padding: '6px 8px' }}>{h}</th>
                 ))}
               </tr>
@@ -146,6 +150,7 @@ export default function OpportunitiesPage() {
                   <td style={{ padding: '6px 8px' }}>{s.series}</td>
                   <td style={{ padding: '6px 8px' }}>{s.trades}</td>
                   <td style={{ padding: '6px 8px' }}>{num(s.totalR)}</td>
+                  <td style={{ padding: '6px 8px' }}>{num(s.baselineTotalR)}</td>
                   <td style={{ padding: '6px 8px' }}>{s.positive}</td>
                 </tr>
               ))}

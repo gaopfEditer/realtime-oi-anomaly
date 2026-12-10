@@ -17,7 +17,7 @@
 - 加密货币：`15m` / `1h` / `4h` / `1d`
 - 美股、指数、商品、外汇与全球市场：`1h` / `4h` / `1d` / `1w`
 - 规则沿用策略库的趋势、反转、压缩突破、回踩、假突破、量价吸收；缺口回补只用于非加密日线
-- 回测：信号收盘确认，下一根开盘入场，止损 1.5 ATR，目标 2R，单边成本 5bp，时间 7:3 训练/验证
+- 回测：信号收盘确认，下一根开盘入场，止损 1.6 ATR，目标 2.8R，持有时间 1.8 倍，单边成本 5bp；双边成本超过止损距离 0.08R 的信号跳过；时间 7:3 训练/验证
 - 结果写入 `backtest-results/opportunities/latest.json` 与 `latest.md`
 - 页面：`http://localhost:3000/opportunities`
 - 接口：`GET /api/v1/opportunities`，`POST /api/v1/opportunities/run`

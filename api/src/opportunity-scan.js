@@ -12,8 +12,11 @@ const LATEST_PATH = path.join(OUT_DIR, 'latest.json');
 const ASSETS_PATH = path.join(__dirname, '..', 'config', 'assets.json');
 
 const COST_PER_SIDE = 0.0005;
-const STOP_ATR = 1.5;
-const TARGET_R = 2;
+const STOP_ATR = 1.6;
+const TARGET_R = 2.8;
+const HOLD_MULT = 1.8;
+const MAX_COST_R = 0.08;
+const BASELINE_EXIT = { stopAtr: 1.5, targetR: 2, holdMult: 1, costGate: false };
 const MIN_BARS = 120;
 
 const CRYPTO_TF = ['15m', '1h', '4h', '1d'];
@@ -743,18 +746,21 @@ function regimeOk(x, i, def) {
   return def.regimes.some((r) => st.active.includes(r) || st.label === r);
 }
 
-function simulateTrade(x, i, side, tf, kind) {
+function simulateTrade(x, i, side, tf, kind, opts) {
   const entryIdx = kind === 'gap' ? i : i + 1;
   if (entryIdx >= x.n) return null;
   const entry = kind === 'gap' ? x.o[i] : x.o[entryIdx];
   const atr = kind === 'gap' ? x.atr[i - 1] : x.atr[i];
   if (!(entry > 0) || !(atr > 0)) return null;
-  const stopDist = (kind === 'gap' ? 1 : STOP_ATR) * atr;
+  const stopAtr = opts && opts.stopAtr != null ? opts.stopAtr : STOP_ATR;
+  const targetR = opts && opts.targetR != null ? opts.targetR : TARGET_R;
+  const holdMult = opts && opts.holdMult != null ? opts.holdMult : HOLD_MULT;
+  const stopDist = (kind === 'gap' ? 1 : stopAtr) * atr;
   const stop = side === 'long' ? entry - stopDist : entry + stopDist;
   let target;
   if (kind === 'gap') target = x.c[i - 1];
-  else target = side === 'long' ? entry + TARGET_R * stopDist : entry - TARGET_R * stopDist;
-  const maxBars = kind === 'gap' ? 2 : (MAX_BARS[tf] || 10);
+  else target = side === 'long' ? entry + targetR * stopDist : entry - targetR * stopDist;
+  const maxBars = kind === 'gap' ? 2 : Math.max(2, Math.round((MAX_BARS[tf] || 10) * holdMult));
   const last = Math.min(x.n - 1, entryIdx + maxBars - 1);
   let exit = x.c[last];
   let exitIdx = last;
@@ -791,7 +797,7 @@ function simulateTrade(x, i, side, tf, kind) {
   const raw = side === 'long' ? exit - entry : entry - exit;
   const cost = 2 * COST_PER_SIDE * entry;
   const r = (raw - cost) / stopDist;
-  return { entryIdx, exitIdx, entry, exit, r, reason, side };
+  return { entryIdx, exitIdx, entry, exit, r, reason, side, costR: cost / stopDist };
 }
 
 function summarizeTrades(trades) {
@@ -832,7 +838,7 @@ function barDay(row) {
   return String(row && row.date ? row.date : '').slice(0, 10);
 }
 
-function backtestStrategy(x, def, asset, tf, range) {
+function backtestStrategy(x, def, asset, tf, range, opts) {
   const trades = [];
   let busyUntil = -1;
   const start = 60;
@@ -846,8 +852,10 @@ function backtestStrategy(x, def, asset, tf, range) {
     if (!regimeOk(x, i, def)) continue;
     const side = signalAt(x, i, def.id, asset, tf);
     if (!side) continue;
-    const trade = simulateTrade(x, i, side, tf, def.id === 's10' ? 'gap' : 'normal');
+    const trade = simulateTrade(x, i, side, tf, def.id === 's10' ? 'gap' : 'normal', opts);
     if (!trade) continue;
+    const useGate = !(opts && opts.costGate === false);
+    if (useGate && trade.costR > MAX_COST_R) continue;
     if (range && range.to && barDay(x.rows[trade.exitIdx]) > range.to) continue;
     trades.push({ ...trade, signalIdx: i, signalAt: x.rows[i].date });
     busyUntil = trade.exitIdx;
@@ -975,7 +983,7 @@ function toMarkdown(payload) {
   lines.push(`生成时点：${payload.generatedAtHkt}（香港时间）`);
   lines.push(`扫描标的：${payload.scanned}/${payload.universe}；失败 ${payload.failures.length}；有效机会 ${payload.opportunities.length}`);
   lines.push('');
-  lines.push('口径：信号K线收盘确认，下一根开盘入场；止损 1.5 ATR，目标 2R；单边成本 5bp；同标的同策略不重叠。训练/验证按时间 7:3。缺口策略仅用于美股等日线。结果是历史回测，不构成投资建议。');
+  lines.push('口径：信号K线收盘确认，下一根开盘入场；止损 1.6 ATR，目标 2.8R，持有时间延长到原来的 1.8 倍；单边成本 5bp；双边成本超过止损距离 0.08R 的信号跳过；同标的同策略不重叠。训练/验证按时间 7:3。缺口策略仅用于美股等日线。结果是历史回测，不构成投资建议。');
   lines.push('');
   if (payload.health) {
     lines.push(`策略健康：${payload.health.status}。${payload.health.summary}`);
@@ -1194,8 +1202,10 @@ async function runOpportunityScan(opts = {}) {
       scanned: assets.length - new Set(failures.filter((f) => !f.tf).map((f) => f.symbol)).size,
       rules: {
         entry: '信号收盘确认，下一根开盘入场',
-        stop: '1.5 ATR',
-        target: '2R',
+        stop: '1.6 ATR',
+        target: '2.8R',
+        hold: '持有根数延长到原来的 1.8 倍',
+        costGate: '双边成本超过止损距离 0.08R 的信号不参与',
         costPerSide: COST_PER_SIDE,
         split: '时间 7:3 训练/验证',
         cryptoTimeframes: CRYPTO_TF,
@@ -1281,6 +1291,8 @@ module.exports = {
   STRATEGIES,
   CRYPTO_TF,
   TRADFI_TF,
+  BASELINE_EXIT,
+  summarizeTrades,
   toMarkdown,
   LATEST_PATH,
   OUT_DIR,

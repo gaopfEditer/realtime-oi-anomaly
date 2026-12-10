@@ -9,6 +9,7 @@ const {
   backtestStrategy,
   simulateTrade,
   STRATEGIES,
+  BASELINE_EXIT,
   timeframesFor,
   OUT_DIR,
 } = require('./opportunity-scan');
@@ -151,7 +152,7 @@ function summarizeHealth(recommendations, generatedAtHkt) {
         : '回测统计口径正常。',
     strategies,
     anomalies,
-    rules: '信号收盘确认，下一根开盘入场；止损 1.5 ATR，目标 2R；单边成本 5bp；训练/验证按时间 7:3。',
+    rules: '信号收盘确认，下一根开盘入场；止损 1.6 ATR，目标 2.8R；单边成本 5bp；成本过高的信号跳过；训练/验证按时间 7:3。',
   };
 }
 
@@ -264,7 +265,11 @@ async function runRangeBacktest(opts = {}) {
         for (const def of STRATEGIES) {
           if (def.dailyOnly && !(tf === '1d' && asset.kind === 'tradfi')) continue;
           const bt = backtestStrategy(x, def, asset, tf, { from, to });
+          const baseline = backtestStrategy(x, def, asset, tf, { from, to }, BASELINE_EXIT);
           rows.push({
+            baselineTrades: baseline.all.trades,
+            baselineExpectancyR: finiteOrNull(baseline.all.expectancyR),
+            baselineTotalR: finiteOrNull(baseline.all.totalR),
             symbol: asset.symbol,
             tf,
             id: def.id,
@@ -289,12 +294,14 @@ async function runRangeBacktest(opts = {}) {
     const byStrategy = new Map();
     for (const row of rows) {
       if (!byStrategy.has(row.id)) {
-        byStrategy.set(row.id, { id: row.id, name: row.name, trades: 0, totalR: 0, series: 0, positive: 0 });
+        byStrategy.set(row.id, { id: row.id, name: row.name, trades: 0, totalR: 0, series: 0, positive: 0, baselineTrades: 0, baselineTotalR: 0 });
       }
       const item = byStrategy.get(row.id);
       item.series += 1;
       item.trades += row.trades || 0;
       item.totalR += row.totalR || 0;
+      item.baselineTrades += row.baselineTrades || 0;
+      item.baselineTotalR += row.baselineTotalR || 0;
       if ((row.validationTrades || 0) >= 6 && (row.validationExpectancyR || 0) > 0) item.positive += 1;
     }
 
@@ -307,13 +314,19 @@ async function runRangeBacktest(opts = {}) {
       symbols: assets.map((a) => a.symbol),
       rules: {
         entry: '信号收盘确认，下一根开盘入场',
-        stop: '1.5 ATR',
-        target: '2R',
+        stop: '1.6 ATR',
+        target: '2.8R',
+        costGate: '双边成本超过止损距离 0.08R 的信号跳过',
         costPerSide: 0.0005,
         split: '区间内按时间 7:3 训练/验证',
         window: '只统计信号日落在区间内、且平仓日不晚于结束日的成交。指标用区间开始前的已有K线预热。',
       },
-      strategies: [...byStrategy.values()].map((s) => ({ ...s, totalR: Number(s.totalR.toFixed(3)) })),
+      strategies: [...byStrategy.values()].map((s) => ({ ...s, totalR: Number(s.totalR.toFixed(3)), baselineTotalR: Number(s.baselineTotalR.toFixed(3)) })),
+      optimization: {
+        selectedOn: '2026-08-20 至 2026-10-15 训练段',
+        checkedOn: '2026-10-16 至 2026-11-15 验证段',
+        rule: '止损 1.6 ATR，目标 2.8R，持有时间 1.8 倍；双边成本超过止损距离 0.08R 时跳过。',
+      },
       rows,
       coverage,
       failures,
@@ -327,9 +340,9 @@ async function runRangeBacktest(opts = {}) {
       `生成时点：${payload.generatedAtHkt}（香港时间）`,
       `标的：${payload.symbols.join('、')}`,
       '',
-      '| 策略 | 序列 | 成交 | 合计R | 样本外为正的序列 |',
-      '|---|---|---|---|---|',
-      ...payload.strategies.map((s) => `| ${s.name} | ${s.series} | ${s.trades} | ${s.totalR} | ${s.positive} |`),
+      '| 策略 | 序列 | 成交 | 合计R | 优化前合计R | 样本外为正的序列 |',
+      '|---|---|---|---|---|---|',
+      ...payload.strategies.map((s) => `| ${s.name} | ${s.series} | ${s.trades} | ${s.totalR} | ${s.baselineTotalR} | ${s.positive} |`),
       '',
       payload.rules.window,
       payload.disclaimer,
