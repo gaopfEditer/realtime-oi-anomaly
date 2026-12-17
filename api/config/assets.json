@@ -20,6 +20,8 @@
     { "symbol": "US10Y", "name": "美债10Y", "tv": "TVC:US10Y", "group": "core", "monitor": "core", "risk": "neutral", "tags": ["利率"], "drivers": ["通胀", "财政预期"] },
     { "symbol": "TLT", "name": "20年美债ETF", "tv": "NASDAQ:TLT", "group": "core", "monitor": "core", "risk": "defensive", "tags": ["久期", "利率反向"], "drivers": ["利率", "通胀预期"] },
 
+    { "symbol": "SOXL", "name": "三倍半导体", "tv": "AMEX:SOXL", "group": "leaders", "monitor": "leader", "risk": "risk", "tags": ["杠杆ETF", "高波动"], "drivers": ["半导体", "杠杆"] },
+
     { "symbol": "NVDA", "name": "英伟达", "tv": "NASDAQ:NVDA", "group": "leaders", "monitor": "leader", "risk": "risk", "tags": ["趋势", "财报缺口"], "drivers": ["AI需求", "预期差"] },
     { "symbol": "MSFT", "name": "微软", "tv": "NASDAQ:MSFT", "group": "leaders", "monitor": "leader", "risk": "risk", "tags": ["趋势"], "drivers": ["云资本开支", "AI"] },
     { "symbol": "AAPL", "name": "苹果", "tv": "NASDAQ:AAPL", "group": "leaders", "monitor": "leader", "risk": "risk", "tags": ["趋势", "消费周期"], "drivers": ["产品周期", "服务收入"] },

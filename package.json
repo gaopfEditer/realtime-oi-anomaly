@@ -5,6 +5,8 @@
   "description": "Local crypto OI anomaly monitor: Binance futures data, anomaly radar, hot boards, post-anomaly watchlist and entry plans",
   "scripts": {
     "setup": "npm install --prefix api && npm install --prefix frontend",
+    "dev": "node scripts/dev-local.js",
+    "dev:alt": "node scripts/dev-local.js --alt",
     "dev:api": "cross-env PORT=3101 npm run dev --prefix api",
     "dev:frontend": "cross-env NEXT_PUBLIC_API_URL=http://localhost:3101 npm run dev --prefix frontend",
     "verify": "node scripts/verify.js",

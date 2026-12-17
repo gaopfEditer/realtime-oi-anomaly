@@ -10,7 +10,7 @@ const TABS = [
   { id: 'watch', label: '观察池' },
   { id: 'strategy', label: '策略' },
   { id: 'library', label: '策略库' },
-  { id: 'global', label: '资产' },
+  { id: 'global', label: '实时机会' },
   { id: 'research', label: '研究' },
   { id: 'decision', label: '决策' },
   { id: 'agent', label: 'Agent' },
@@ -1113,6 +1113,103 @@ function StrategyView({ data, err, loading, onReload }) {
   );
 }
 
+const US_COLUMN_PINNED = ['QQQ', 'SOXL', 'XAUUSD', 'WTI'];
+const MONITOR_RANK = { core: 0, leader: 1, watch: 2 };
+
+function buildLiveOpportunityColumns(items) {
+  const bySym = new Map(items.map((i) => [i.symbol, i]));
+  const take = (syms) => syms.map((s) => bySym.get(s)).filter(Boolean);
+
+  const leaderSyms = items.filter((i) => i.group === 'leaders').map((i) => i.symbol);
+  const usOrder = [...US_COLUMN_PINNED];
+  for (const s of leaderSyms) {
+    if (!usOrder.includes(s)) usOrder.push(s);
+  }
+  const usItems = take(usOrder);
+
+  const cryptoItems = items
+    .filter((i) => i.group === 'crypto')
+    .sort(
+      (a, b) => (MONITOR_RANK[a.monitor] ?? 9) - (MONITOR_RANK[b.monitor] ?? 9)
+        || a.symbol.localeCompare(b.symbol),
+    );
+
+  const globalItems = items
+    .filter((i) => i.group === 'global')
+    .sort((a, b) => a.symbol.localeCompare(b.symbol));
+
+  return [
+    {
+      key: 'us',
+      label: '美股龙头',
+      note: '龙头个股 + QQQ · SOXL · 黄金 · 原油',
+      items: usItems,
+    },
+    {
+      key: 'crypto',
+      label: '币圈核心资产',
+      note: '核心与热门永续',
+      items: cryptoItems,
+    },
+    {
+      key: 'global',
+      label: '全球市场',
+      note: '主要国家 / 区域指数',
+      items: globalItems,
+    },
+  ].map((col) => ({ ...col, avg: asMeanChange(col.items) }));
+}
+
+function AssetGroupTable({ group }) {
+  if (!group.items.length) {
+    return <div className="empty" style={{ padding: 16 }}>暂无数据</div>;
+  }
+  return (
+    <div className="as-table-wrap as-table-scroll">
+      <table className="coin-table as-table as-table-compact">
+        <colgroup>
+          <col className="as-cw-asset" />
+          <col className="as-cw-num" />
+          <col className="as-cw-num" />
+          <col className="as-cw-num" />
+          <col className="as-cw-num" />
+          <col className="as-cw-num" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th>资产</th>
+            <th className="as-num">现价</th>
+            <th className="as-num">1日</th>
+            <th className="as-num">1周</th>
+            <th className="as-num">1月</th>
+            <th className="as-num">波动D</th>
+          </tr>
+        </thead>
+        <tbody>
+          {group.items.map((i) => <AssetRowCompact item={i} key={i.symbol} />)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AssetRowCompact({ item }) {
+  const cls = item.change == null ? '' : item.change > 0 ? 'up' : item.change < 0 ? 'down' : '';
+  return (
+    <tr title={item.drivers?.length ? `驱动：${item.drivers.join('、')}` : undefined}>
+      <td className="as-asset">
+        <span className="as-sym">{item.symbol}</span>
+        <span className="as-name">{item.name}</span>
+      </td>
+      <td className="as-num as-strong">{asPriceText(item)}</td>
+      <td className={`as-num ${cls}`}>{signedPct(item.change)}</td>
+      <td className={`as-num as-dim ${cls}`}>{signedPct(item.perfW)}</td>
+      <td className={`as-num as-dim ${cls}`}>{signedPct(item.perf1M)}</td>
+      <td className="as-num as-dim">{asVolText(item.volatility)}</td>
+    </tr>
+  );
+}
+
 function AssetRow({ item }) {
   const cls = item.change == null ? '' : item.change > 0 ? 'up' : item.change < 0 ? 'down' : '';
   return (
@@ -1154,7 +1251,7 @@ function AssetView({ data, err, loading, busy, onReload }) {
   if (!data) return null;
 
   const s = data.summary || {};
-  const all = (data.groups || []).flatMap((g) => g.items || []);
+  const all = (data.groups || []).flatMap((g) => (g.items || []).map((i) => ({ ...i, group: g.key })));
   const quoted = all.filter((i) => i.change != null);
   const mover = quoted.reduce(
     (best, i) => (best == null || Math.abs(i.change) > Math.abs(best.change) ? i : best),
@@ -1162,34 +1259,31 @@ function AssetView({ data, err, loading, busy, onReload }) {
   );
   const pct = s.breadthPct == null ? 0 : Math.max(0, Math.min(100, s.breadthPct));
   const needle = q.trim().toLowerCase();
-  const groups = (data.groups || [])
-    .map((g) => ({
-      ...g,
-      items: (g.items || []).filter((i) => {
-        if (level !== 'all' && i.monitor !== level) return false;
-        if (!needle) return true;
-        return i.symbol.toLowerCase().includes(needle)
-          || i.name.toLowerCase().includes(needle)
-          || (i.tags || []).some((t) => t.toLowerCase().includes(needle));
-      }),
-    }))
-    .map((g) => ({ ...g, avg: asMeanChange(g.items) }))
-    .filter((g) => g.items.length);
+  const filteredItems = all.filter((i) => {
+    if (level !== 'all' && i.monitor !== level) return false;
+    if (!needle) return true;
+    return i.symbol.toLowerCase().includes(needle)
+      || i.name.toLowerCase().includes(needle)
+      || (i.tags || []).some((t) => t.toLowerCase().includes(needle));
+  });
+  const columns = buildLiveOpportunityColumns(filteredItems);
+  const hasColumns = columns.some((c) => c.items.length);
 
   return (
     <div className="simple-main bt-page as-page">
       <section className="as-hero">
         <div>
-          <div className="bt-eyebrow">主要资产看板 / GLOBAL ASSET UNIVERSE</div>
-          <h1>先看环境，再看异动</h1>
+          <div className="bt-eyebrow">实时机会 · LIVE OPPORTUNITY BOARD</div>
+          <h1>三列对照：美股 · 币圈 · 全球</h1>
           <p className="bt-sub">
-            50 个观察对象覆盖指数与宏观、美股龙头、币圈、商品外汇和区域市场。
-            行情取 TradingView 快照，资产清单在 api/config/assets.json 维护，新增资产不用改代码。
+            左列美股龙头（含 QQQ、SOXL、黄金、原油），中列币圈核心，右列主要国家与区域指数。
+            行情为 TradingView 快照；清单在 api/config/assets.json 维护。
           </p>
           <div className="bt-tags">
             <span className="bt-tag">资产 {s.total ?? all.length}</span>
-            <span className="bt-tag">5 组</span>
+            <span className="bt-tag">3 列</span>
             <span className="bt-tag">1D / 1W / 1M</span>
+            {data.quoteFallback ? <span className="bt-tag warn">回退行情</span> : null}
             {data.stale ? <span className="bt-tag warn">行情延迟</span> : <span className="bt-tag">快照行情</span>}
           </div>
         </div>
@@ -1254,39 +1348,28 @@ function AssetView({ data, err, loading, busy, onReload }) {
       </div>
 
       {err ? <div className="err">{err}</div> : null}
+      {data.error && (data.summary?.quoted ?? 0) === 0 ? (
+        <div className="err" style={{ marginBottom: 4 }}>
+          外部行情不可用（{data.error}）。已尝试 Binance / 演示回填；若仍为「—」请检查网络或代理。
+        </div>
+      ) : null}
 
-      {groups.map((g) => (
-        <section className="as-block" key={g.key}>
-          <div className="bt-sec-head">
-            <h2>{g.label}</h2>
-            <span>{g.note}</span>
-            <span className={`as-group-avg ${g.avg == null ? '' : g.avg >= 0 ? 'up' : 'down'}`}>
-              {g.items.length} 个 · 均值 {signedPct(g.avg)}
-            </span>
-          </div>
-          <div className="as-table-wrap">
-            <table className="coin-table as-table">
-              <thead>
-                <tr>
-                  <th>资产</th>
-                  <th className="as-num">现价</th>
-                  <th className="as-num">1日</th>
-                  <th className="as-num">1周</th>
-                  <th className="as-num">1月</th>
-                  <th className="as-num">成交额</th>
-                  <th className="as-num">波动D</th>
-                  <th>属性</th>
-                </tr>
-              </thead>
-              <tbody>
-                {g.items.map((i) => <AssetRow item={i} key={i.symbol} />)}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ))}
+      <div className="as-columns">
+        {columns.map((g) => (
+          <section className="as-block as-col" key={g.key}>
+            <div className="bt-sec-head as-col-head">
+              <h2>{g.label}</h2>
+              <span className={`as-group-avg ${g.avg == null ? '' : g.avg >= 0 ? 'up' : 'down'}`}>
+                {g.items.length} 个 · 均值 {signedPct(g.avg)}
+              </span>
+              <span className="as-col-note">{g.note}</span>
+            </div>
+            <AssetGroupTable group={g} />
+          </section>
+        ))}
+      </div>
 
-      {!groups.length ? (
+      {!hasColumns ? (
         <div className="empty">
           <h2>没有匹配的资产</h2>
           <p>换个代码、名称或属性关键词。</p>

@@ -27,7 +27,7 @@ export default function CardPoolPage() {
   const cards = (data && data.cards) || [];
 
   return (
-    <main style={{ padding: 24, minHeight: '100vh', background: '#0b1220', color: '#e8eef7', fontFamily: 'sans-serif' }}>
+    <main className="standalone-page">
       <p style={{ marginTop: 0 }}><a href="/" style={{ color: '#9fb0c7' }}>返回雷达</a></p>
       <h1 style={{ marginTop: 0 }}>每日筛选卡片池</h1>
       <p style={{ color: '#9fb0c7' }}>

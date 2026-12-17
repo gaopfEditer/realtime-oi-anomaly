@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { netFetch } = require('./net-fetch');
 const { getHistory } = require('./research');
 const { buildStrategyPayload, buildContext } = require('./strategies');
 const { buildDecisionPayload } = require('./decision');
@@ -198,7 +199,7 @@ async function fetchFeed(feed) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 9000);
     try {
-      const res = await fetch(feed.url, {
+      const res = await netFetch(feed.url, {
         signal: ctl.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; EzRadarResearch/1.0)',

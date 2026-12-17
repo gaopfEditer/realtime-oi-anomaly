@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { netFetch } = require('./net-fetch');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const HISTORY_PATH = path.join(DATA_DIR, 'research-history.json');
@@ -61,7 +62,7 @@ function mmddyyyyToIso(v) {
 }
 
 async function fetchJson(url, opts = {}) {
-  const res = await fetch(url, {
+  const res = await netFetch(url, {
     ...opts,
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; EzRadar/1.0)',
@@ -96,7 +97,7 @@ async function fetchNasdaq(symbol, assetclass = 'etf') {
 }
 
 async function fetchFred(series) {
-  const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(series)}`, {
+  const res = await netFetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(series)}`, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EzRadar/1.0)' },
     signal: AbortSignal.timeout(15000),
   });

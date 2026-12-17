@@ -14,6 +14,7 @@ const { readLatest, getScanState, runOpportunityScan, startOpportunityScheduler 
 const { analyzeCards } = require('./card-analyst');
 const { readPool, runDailyScreen, getScreenState, startDailyScreenScheduler } = require('./screen-pool');
 const { readHealth, readRange, getRangeState, runRangeBacktest, summarizeHealth, writeHealth } = require('./strategy-backtest');
+const { netFetch } = require('./net-fetch');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
@@ -464,7 +465,7 @@ async function fetchJson(url, { timeoutMs = 8000 } = {}) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await netFetch(url, {
       signal: ctrl.signal,
       headers: { Accept: 'application/json', 'User-Agent': 'EzRadar/1.0' },
     });
@@ -3267,8 +3268,72 @@ function loadAssetCatalog() {
   }
 }
 
+const ASSET_BOARD_SEED_PRICE = {
+  QQQ: 512, SPY: 582, IWM: 218, DIA: 428, SMH: 248, RSP: 172, SOXL: 29,
+  VIX: 16.2, DXY: 104.2, US10Y: 4.15, TLT: 92,
+  NVDA: 138, MSFT: 428, AAPL: 228, GOOGL: 178, AMZN: 214, META: 588,
+  AVGO: 218, AMD: 124, MU: 98, TSLA: 352, PLTR: 72, COIN: 268, MSTR: 382,
+  LLY: 792, HOOD: 38,
+  BTC: 82800, ETH: 2440, SOL: 178, BNB: 612, XRP: 0.55, HYPE: 22, LINK: 14.5,
+  SUI: 2.4, TAO: 420, DOGE: 0.17, ZEC: 38, AAVE: 188,
+  XAUUSD: 2655, XAGUSD: 30.5, WTI: 68.5, HG: 4.12,
+  EURUSD: 1.052, USDJPY: 154.2, USDCNH: 7.24,
+  HSI: 17250, NKY: 39200, DAX: 19850, KWEB: 28.5, EWJ: 68, HYG: 77,
+};
+
+async function enrichAssetQuotesFromMarket(catalog, quotes) {
+  await refreshTickers();
+  if (market.size === 0) seedFallbackUniverse();
+  for (const a of catalog.assets || []) {
+    if (quotes.get(a.tv)?.price != null) continue;
+    const row = market.get(a.symbol);
+    if (!row || !row.price) continue;
+    quotes.set(a.tv, {
+      name: a.name,
+      price: row.price,
+      change: finiteOrNull(row.change24h),
+      changeAbs: row.price != null && row.change24h != null
+        ? row.price * (row.change24h / 100)
+        : null,
+      perfW: null,
+      perf1M: null,
+      perf3M: null,
+      valueTraded: row.quoteVolume24h ?? null,
+      avgVolume: null,
+      volatility: null,
+      marketCap: null,
+      quoteType: a.group === 'crypto' ? 'crypto' : 'stock',
+    });
+  }
+}
+
+function seedAssetBoardQuotes(catalog, quotes) {
+  let filled = 0;
+  for (const a of catalog.assets || []) {
+    if (quotes.get(a.tv)?.price != null) continue;
+    const base = ASSET_BOARD_SEED_PRICE[a.symbol];
+    if (base == null) continue;
+    const change = Number(rand(-2.8, 2.8).toFixed(2));
+    const price = Number((base * (1 + change / 100)).toFixed(a.group === 'macro' && a.symbol.includes('USD') ? 4 : 2));
+    quotes.set(a.tv, {
+      name: a.name,
+      price,
+      change,
+      changeAbs: price * (change / 100),
+      perfW: Number(rand(-4, 4).toFixed(2)),
+      perf1M: Number(rand(-8, 8).toFixed(2)),
+      perf3M: null,
+      valueTraded: null,
+      volatility: Number(rand(12, 42).toFixed(2)),
+      quoteType: a.group === 'crypto' ? 'crypto' : 'index',
+    });
+    filled += 1;
+  }
+  return filled;
+}
+
 async function fetchTvSnapshot(tickers) {
-  const res = await fetch(TV_SCAN_URL, {
+  const res = await netFetch(TV_SCAN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -3278,7 +3343,7 @@ async function fetchTvSnapshot(tickers) {
       symbols: { tickers, query: { types: [] } },
       columns: TV_COLUMNS,
     }),
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) throw new Error(`tradingview ${res.status}`);
   const body = await res.json();
@@ -3316,6 +3381,7 @@ function buildAssetPayload(catalog, quotes) {
       return {
         symbol: a.symbol,
         name: a.name,
+        group: g.key,
         tv: a.tv,
         monitor: a.monitor,
         risk: a.risk,
@@ -3380,14 +3446,29 @@ async function buildAssetPayloadCached(force) {
   const tickers = [...new Set((catalog.assets || []).map((a) => a.tv))];
   assetQuoteInflight = (async () => {
     try {
-      const quotes = await fetchTvSnapshot(tickers);
+      let tvError = null;
+      let quotes = new Map();
+      try {
+        quotes = await fetchTvSnapshot(tickers);
+      } catch (err) {
+        tvError = String(err.message || err);
+      }
+      try {
+        await enrichAssetQuotesFromMarket(catalog, quotes);
+      } catch (err) {
+        console.warn('[assets] market enrich failed:', err.message);
+      }
+      const demoFilled = seedAssetBoardQuotes(catalog, quotes);
       const payload = buildAssetPayload(catalog, quotes);
+      const quoted = payload.summary?.quoted ?? 0;
       Object.assign(payload, {
-        available: true,
-        stale: false,
+        available: quoted > 0,
+        stale: Boolean(tvError && assetQuoteCache.payload),
+        quoteFallback: Boolean(tvError || demoFilled > 0 || dataSource !== 'binance'),
+        error: quoted === 0 ? (tvError || 'no quotes') : tvError,
         updatedAt: new Date().toISOString(),
       });
-      assetQuoteCache = { at: Date.now(), payload };
+      if (quoted > 0) assetQuoteCache = { at: Date.now(), payload };
       return payload;
     } catch (err) {
       if (assetQuoteCache.payload) {
@@ -3397,14 +3478,17 @@ async function buildAssetPayloadCached(force) {
           error: String(err.message || err),
         };
       }
-      const payload = buildAssetPayload(catalog, null);
-      Object.assign(payload, {
-        available: false,
+      const quotes = new Map();
+      seedAssetBoardQuotes(catalog, quotes);
+      const retry = buildAssetPayload(catalog, quotes);
+      Object.assign(retry, {
+        available: (retry.summary?.quoted ?? 0) > 0,
         stale: false,
+        quoteFallback: true,
         error: String(err.message || err),
         updatedAt: new Date().toISOString(),
       });
-      return payload;
+      return retry;
     } finally {
       assetQuoteInflight = null;
     }

@@ -72,7 +72,7 @@ export default function OpportunitiesPage() {
   const rangeRows = (range && range.rows) || [];
 
   return (
-    <main style={{ padding: 24, color: '#e8eef7', background: '#0b1220', minHeight: '100vh', fontFamily: 'sans-serif' }}>
+    <main className="standalone-page">
       <p style={{ marginTop: 0 }}><a href="/" style={{ color: '#9fb0c7' }}>返回雷达</a></p>
       <h1 style={{ marginTop: 0 }}>多周期机会</h1>
       <p style={{ color: '#9fb0c7' }}>

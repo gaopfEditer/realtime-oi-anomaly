@@ -1,5 +1,7 @@
 'use strict';
 
+const { netFetch } = require('../net-fetch');
+
 const DEFAULT_TIMEOUT_MS = 90000;
 const DEFAULT_MAX_TOKENS = 2600;
 const DEFAULT_TEMPERATURE = 0.2;
@@ -106,7 +108,7 @@ async function chatCompletion({ messages, tools, toolChoice = 'auto', config, pu
       body.tools = tools;
       body.tool_choice = toolChoice;
     }
-    const res = await fetch(`${c.baseUrl}/chat/completions`, {
+    const res = await netFetch(`${c.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: ctl.signal,
       headers: {

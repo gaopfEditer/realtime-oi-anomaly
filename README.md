@@ -40,14 +40,12 @@ npm run auto
 
 ```powershell
 npm run setup
-npm run dev:api
+npm run dev
 ```
 
-另开一个终端：
+一条命令同时拉起 **API（3101）+ 前端（3000）**，`Ctrl+C` 会一起停。需要拆开跑时仍可用 `npm run dev:api` / `npm run dev:frontend`。
 
-```powershell
-npm run dev:frontend
-```
+若 **3000** 被占用：`npm run dev:alt`（前端改 **3002**）。
 
 - API（本地 dev）：`http://localhost:3101`（`npm run dev:api` 固定 `PORT=3101`，避免与常见占用 3001 的其他 dev 服务冲突）
 - 前端：`http://localhost:3000`

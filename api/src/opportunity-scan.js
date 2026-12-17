@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { netFetch } = require('./net-fetch');
 
 const ROOT = path.join(__dirname, '..', '..');
 const DATA_DIR = path.join(__dirname, '..', 'data');
@@ -74,7 +75,7 @@ function hkNow() {
 }
 
 async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, {
+  const res = await netFetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EzRadar/1.0)', Accept: 'application/json', ...headers },
     signal: AbortSignal.timeout(20000),
   });
@@ -237,7 +238,7 @@ function aggregate4h(rows) {
 }
 
 async function fetchBuffer(url) {
-  const res = await fetch(url, {
+  const res = await netFetch(url, {
     headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EzRadar/1.0)' },
     signal: AbortSignal.timeout(30000),
   });
