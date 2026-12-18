@@ -12,6 +12,7 @@ const {
 } = require('./card-analyst');
 
 const CRYPTO_TFS = ['15m', '1h', '4h', '1d'];
+const TRADFI_TFS = ['1h', '4h', '1d', '1w'];
 const TF_RANK = { '15m': 1, '1h': 2, '4h': 3, '1d': 4, '1w': 5 };
 
 function biasFromStructure(morphology, volume) {
@@ -142,7 +143,7 @@ async function buildTfFocus(symbol, { anchorTf = '15m', card = null } = {}) {
   const sym = String(symbol || '').toUpperCase().replace(/USDT$/, '');
   const universe = loadUniverse();
   const asset = assetKind(sym, universe);
-  const tfs = asset.kind === 'crypto' ? CRYPTO_TFS : ['1h', '4h', '1d', '1w'];
+  const tfs = asset.kind === 'crypto' ? CRYPTO_TFS : TRADFI_TFS;
   const anchor = tfFor(asset, anchorTf);
 
   const timeframes = [];
@@ -233,6 +234,9 @@ module.exports = {
   buildTfFocus,
   analyzeTfFocusAgent,
   listFocusSymbols,
+  analyzeOneTf,
   biasFromStructure,
   crossTfMarkers,
+  CRYPTO_TFS,
+  TRADFI_TFS,
 };

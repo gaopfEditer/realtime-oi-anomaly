@@ -1335,6 +1335,22 @@ button, input { font: inherit; }
 .as-table th.as-num, .as-table td.as-num { text-align: right; font-variant-numeric: tabular-nums; }
 .as-table td.as-num { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; }
 .as-table tbody tr:hover td { background: rgba(79,140,255,.06); }
+.as-table tbody tr.as-row-pick { cursor: pointer; }
+.as-table tbody tr.as-row-pick.active td { background: rgba(79,140,255,.12); }
+.ob-columns { align-items: start; }
+.ob-col { min-width: 0; }
+.ob-table { min-width: 320px; font-size: 10.5px; }
+.ob-tf { vertical-align: top; line-height: 1.25; }
+.ob-tf b { display: block; font-size: 10px; }
+.ob-tf .ob-morph { display: block; font-size: 9px; color: var(--muted); font-style: normal; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ob-mark { font-size: 9px; max-width: 100px; }
+.ob-mark .bt-tag { margin: 0 2px 2px 0; display: inline-block; }
+.ob-toolbar { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.ob-busy { font-size: 11px; margin-bottom: 4px; }
+.ob-agent, .ob-bt { font-size: 9px; line-height: 1.3; max-width: 140px; vertical-align: top; }
+.ob-agent-h { display: block; }
+.ob-bt b { display: block; font-size: 10px; }
+.ob-bt i { display: block; font-size: 9px; color: var(--muted); font-style: normal; }
 .as-strong { color: #e8eef8; font-weight: 700; }
 .as-dim { color: #9aa6ba; }
 .as-table:not(.as-table-compact) th:first-child,

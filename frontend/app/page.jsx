@@ -1149,7 +1149,7 @@ function buildLiveOpportunityColumns(items) {
     {
       key: 'crypto',
       label: '币圈核心资产',
-      note: '核心与热门永续',
+      note: '点选行 → 下方看多周期形态/量能（非涨幅）',
       items: cryptoItems,
     },
     {
@@ -1161,9 +1161,49 @@ function buildLiveOpportunityColumns(items) {
   ].map((col) => ({ ...col, avg: asMeanChange(col.items) }));
 }
 
-function AssetGroupTable({ group }) {
+function AssetGroupTable({ group, cryptoSel, onCryptoSelect }) {
   if (!group.items.length) {
     return <div className="empty" style={{ padding: 16 }}>暂无数据</div>;
+  }
+  const cryptoPick = group.key === 'crypto' && onCryptoSelect;
+  if (cryptoPick) {
+    return (
+      <div className="as-table-wrap as-table-scroll">
+        <table className="coin-table as-table as-table-compact">
+          <colgroup>
+            <col className="as-cw-asset" />
+            <col className="as-cw-num" />
+            <col />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>资产</th>
+              <th className="as-num">现价</th>
+              <th>15m · 1h · 4h · 1d</th>
+            </tr>
+          </thead>
+          <tbody>
+            {group.items.map((i) => (
+              <tr
+                key={i.symbol}
+                className={`as-row-pick ${cryptoSel === i.symbol ? 'active' : ''}`}
+                onClick={() => onCryptoSelect(i.symbol)}
+                title="点击查看各周期形态、量能与偏多偏空"
+              >
+                <td className="as-asset">
+                  <span className="as-sym">{i.symbol}</span>
+                  <span className="as-name">{i.name}</span>
+                </td>
+                <td className="as-num as-strong">{asPriceText(i)}</td>
+                <td className="muted" style={{ fontSize: 12 }}>
+                  {cryptoSel === i.symbol ? '已选 · 见下方结构' : '点选 → 形态/量能/判定'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
   }
   return (
     <div className="as-table-wrap as-table-scroll">
@@ -1231,7 +1271,7 @@ function AssetRow({ item }) {
   );
 }
 
-function AssetView({ data, err, loading, busy, onReload }) {
+function AssetView({ data, err, loading, busy, onReload, cryptoSel, onCryptoSelect, structureSection }) {
   const [q, setQ] = useState('');
   const [level, setLevel] = useState('all');
 
@@ -1277,13 +1317,15 @@ function AssetView({ data, err, loading, busy, onReload }) {
           <div className="bt-eyebrow">实时机会 · LIVE OPPORTUNITY BOARD</div>
           <h1>三列对照：美股 · 币圈 · 全球</h1>
           <p className="bt-sub">
-            左列美股龙头（含 QQQ、SOXL、黄金、原油），中列币圈核心，右列主要国家与区域指数。
+            左列美股龙头（含 QQQ、SOXL、黄金、原油），中列币圈点选后在下方展示
+            <strong>多周期形态/量能/偏多偏空</strong>（非各周期涨跌幅），右列主要国家与区域指数。
             行情为 TradingView 快照；清单在 api/config/assets.json 维护。
           </p>
           <div className="bt-tags">
             <span className="bt-tag">资产 {s.total ?? all.length}</span>
             <span className="bt-tag">3 列</span>
-            <span className="bt-tag">1D / 1W / 1M</span>
+            <span className="bt-tag">美股/全球 1D·1W·1M</span>
+            {onCryptoSelect ? <span className="bt-tag">币圈多周期结构</span> : <span className="bt-tag">1D / 1W / 1M</span>}
             {data.quoteFallback ? <span className="bt-tag warn">回退行情</span> : null}
             {data.stale ? <span className="bt-tag warn">行情延迟</span> : <span className="bt-tag">快照行情</span>}
           </div>
@@ -1365,10 +1407,12 @@ function AssetView({ data, err, loading, busy, onReload }) {
               </span>
               <span className="as-col-note">{g.note}</span>
             </div>
-            <AssetGroupTable group={g} />
+            <AssetGroupTable group={g} cryptoSel={cryptoSel} onCryptoSelect={onCryptoSelect} />
           </section>
         ))}
       </div>
+
+      {structureSection || null}
 
       {!hasColumns ? (
         <div className="empty">
@@ -1380,7 +1424,7 @@ function AssetView({ data, err, loading, busy, onReload }) {
       <section className="as-notes">
         <div className="bt-eyebrow">口径与边界</div>
         <ul>
-          <li>股票 / ETF 为最近交易日涨跌，币圈为 24h；指数、外汇与利率只表示报价方向。</li>
+          <li>美股/全球列为最近交易日或 1W/1M 涨跌；中列币圈不展示多周期涨幅，改为下方形态/量能结构。</li>
           <li>成交额缺失的资产（指数、外汇、利率、部分期货）显示为 —，不按 0 处理。</li>
           <li>资产清单是静态配置；排名、热门发现、滚动相关性与行为画像还没接入。</li>
           <li>属性标签是研究假设，不是回测结论；涨跌颜色只表示方向。</li>
@@ -2286,127 +2330,155 @@ function tfBiasClass(bias) {
   return '';
 }
 
-function TfFocusView({
-  list,
-  listErr,
-  detail,
-  detailErr,
+function obFmtPct(v, digits = 0) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  return `${(Number(v) * 100).toFixed(digits)}%`;
+}
+
+function obFmtR(v) {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  const n = Number(v);
+  return `${n > 0 ? '+' : ''}${n.toFixed(2)}R`;
+}
+
+function ObAgentCell({ agent }) {
+  if (!agent?.headline) return <td className="ob-agent">—</td>;
+  return (
+    <td className="ob-agent" title={agent.detail || undefined}>
+      <span className={`ob-agent-h ${agent.stance === 'reversal_risk' || agent.stance === 'divergence' ? 'down' : ''} ${agent.stance === 'continuation' ? 'up' : ''}`}>
+        {agent.headline}
+      </span>
+    </td>
+  );
+}
+
+function ObBacktestCell({ backtest }) {
+  if (!backtest?.available) {
+    return <td className="ob-bt muted" title={backtest?.note}>—</td>;
+  }
+  const title = [backtest.label, backtest.period, backtest.caveat].filter(Boolean).join('\n');
+  return (
+    <td className="ob-bt" title={title}>
+      <b>{obFmtPct(backtest.winRate, 0)}</b>
+      <i>{obFmtR(backtest.avgR)} · n{backtest.trades}</i>
+    </td>
+  );
+}
+
+function ObTfCell({ cell }) {
+  if (!cell) return <td className="ob-tf as-num">—</td>;
+  if (cell.error) return <td className="ob-tf as-num warn" title={cell.error}>缺</td>;
+  const title = [cell.morphology, cell.volume, cell.judgment].filter(Boolean).join(' · ');
+  return (
+    <td className={`ob-tf as-num ${tfBiasClass(cell.bias)}`} title={title}>
+      <b>{cell.label}</b>
+      <i className="ob-morph">{cell.morphology}</i>
+    </td>
+  );
+}
+
+function OpportunityBoardColumn({ col }) {
+  const tfs = col.tfs || [];
+  return (
+    <section className="as-block as-col ob-col">
+      <div className="bt-sec-head as-col-head">
+        <h2>{col.label}</h2>
+        <span className="as-col-note">{col.note} · 锚定 {col.anchorTf}</span>
+      </div>
+      <div className="as-table-wrap as-table-scroll">
+        <table className="coin-table as-table ob-table">
+          <thead>
+            <tr>
+              <th>标的</th>
+              {tfs.map((t) => <th key={t} className="as-num">{t}</th>)}
+              <th>标记</th>
+              <th>Agent</th>
+              <th>回测</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(col.rows || []).map((r) => (
+              <tr key={r.symbol} title={r.name}>
+                <td className="as-asset">
+                  <TickerLink symbol={r.symbol} className="as-sym" />
+                  <span className="as-name">{r.name}</span>
+                </td>
+                {tfs.map((t) => <ObTfCell key={t} cell={r.cells?.[t]} />)}
+                <td className="ob-mark">
+                  {(r.markers || []).length
+                    ? r.markers.map((m) => <span key={m.label} className="bt-tag warn" title={m.detail}>{m.label}</span>)
+                    : <span className="muted">—</span>}
+                </td>
+                <ObAgentCell agent={r.agent} />
+                <ObBacktestCell backtest={r.backtest} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function OpportunityBoardView({
+  data,
+  err,
   loading,
   busy,
-  sel,
-  anchorTf,
-  agentText,
-  agentBusy,
-  onSelect,
-  onAnchor,
+  interval,
+  setIntervalMode,
   onReload,
-  onAgent,
 }) {
-  const symbols = list?.symbols || [];
+  if (loading && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-loading">扫描全表多周期形态与量能… 首次可能需 30–90 秒</div>
+      </div>
+    );
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>实时机会看板加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  const updated = data.generatedAt ? clock(data.generatedAt) : '—';
   return (
-    <div className="simple-main bt-page">
+    <div className="simple-main bt-page as-page ob-page">
       <section className="as-hero">
         <div>
-          <div className="bt-eyebrow">实时机会 · MULTI-TF STRUCTURE</div>
-          <h1>形态 / 量能 / 延续·反转</h1>
+          <div className="bt-eyebrow">实时机会 · MULTI-ASSET BOARD</div>
+          <h1>三列同时看：币圈 · 美股 · 宏观/全球</h1>
           <p className="bt-sub">
-            按周期看<strong>结构偏多偏空</strong>（EMA、突破、影线、量比），不是各周期涨跌幅。
-            点选锚定大周期后，小周期逆向或共振会标记；可请求 Agent 结合其它周期辅助判断。
+            无需点击：每格为各周期<strong>偏多/偏空 + 形态/量能</strong>（非涨跌幅），便于横扫找机会。
+            <strong>Agent</strong> 列为规则合成（延续/反转/背离）；<strong>回测</strong> 列在有 OI 判定时挂 judgment 事件池统计（跨币口径）。
           </p>
           <div className="bt-tags">
-            <span className="bt-tag">{symbols.length} 个标的</span>
-            <span className="bt-tag">观察池 + OI 异动</span>
+            <span className="bt-tag">更新 {updated}</span>
+            {data.cached ? <span className="bt-tag">缓存</span> : <span className="bt-tag">刚计算</span>}
             <span className="bt-tag warn">研究口径</span>
           </div>
         </div>
-        <button type="button" className="as-refresh" disabled={busy} onClick={onReload}>{busy ? '刷新中…' : '刷新列表'}</button>
-      </section>
-      {listErr ? <div className="err">{listErr}</div> : null}
-      <div className="watch-body" style={{ minHeight: 360 }}>
-        <div className="watch-list" style={{ maxWidth: 320 }}>
-          {symbols.map((s) => (
-            <button
-              key={s.symbol}
-              type="button"
-              className={`watch-card ${sel === s.symbol ? 'active' : ''}`}
-              onClick={() => onSelect(s.symbol)}
-            >
-              <div className="watch-card-top">
-                <b>{s.symbol}</b>
-                <span className="muted">{(s.sources || []).join('+')}</span>
-              </div>
-              <div className="muted" style={{ fontSize: 12 }}>{s.name}</div>
-            </button>
-          ))}
-          {!symbols.length && !loading ? <div className="empty">暂无关注标的</div> : null}
+        <div className="ob-toolbar">
+          <div className="seg" role="group" aria-label="刷新节奏">
+            <button type="button" className={interval === '15m' ? 'active' : ''} onClick={() => setIntervalMode('15m')}>15 分钟</button>
+            <button type="button" className={interval === '1h' ? 'active' : ''} onClick={() => setIntervalMode('1h')}>1 小时</button>
+          </div>
+          <button type="button" className="as-refresh" disabled={busy} onClick={onReload}>{busy ? '刷新中…' : '立即刷新'}</button>
         </div>
-        <aside className="watch-side" style={{ flex: 1 }}>
-          {!sel ? (
-            <p className="wd-note">左侧选币种；再点周期作为锚定，查看各周期结构与标记。</p>
-          ) : null}
-          {sel ? (
-            <>
-              <div className="wd-head">
-                <h2>{sel}</h2>
-                <div className="seg">
-                  {['15m', '1h', '4h', '1d'].map((t) => (
-                    <button key={t} type="button" className={anchorTf === t ? 'active' : ''} onClick={() => onAnchor(t)}>{t}</button>
-                  ))}
-                </div>
-                <span className="muted">锚定 {anchorTf}</span>
-              </div>
-              {detailErr ? <div className="err">{detailErr}</div> : null}
-              {loading && !detail ? <div className="bt-loading">拉取各周期 K 线与结构…</div> : null}
-              {detail ? (
-                <>
-                  <div className="wl-list" style={{ display: 'grid', gap: 8 }}>
-                    {(detail.timeframes || []).map((t) => (
-                      <article
-                        key={t.tf}
-                        className={`wl-card ${anchorTf === t.tf ? 'active' : ''}`}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => onAnchor(t.tf)}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onAnchor(t.tf); } }}
-                        title="点击设为锚定周期"
-                      >
-                        <header className="wl-card-head">
-                          <b>{t.tf}</b>
-                          {anchorTf === t.tf ? <span className="bt-tag">锚定</span> : null}
-                          {t.error ? <span className="warn">{t.error}</span> : (
-                            <span className={tfBiasClass(t.structure?.bias)}>{t.structure?.label || '—'}</span>
-                          )}
-                        </header>
-                        {!t.error ? (
-                          <>
-                            <p className="wl-card-sub">{t.morphology?.label} · {t.volume?.note || '—'}</p>
-                            {t.judgment ? <p className="wl-card-sub">判定 {t.judgment.label} · {t.judgment.confidence}%</p> : null}
-                            {(t.anomalies || []).length ? <ul className="wl-reasons">{t.anomalies.slice(0, 3).map((x) => <li key={x}>{x}</li>)}</ul> : null}
-                          </>
-                        ) : null}
-                      </article>
-                    ))}
-                  </div>
-                  {(detail.markers || []).length ? (
-                    <div className="wd-section">
-                      <h3>跨周期标记</h3>
-                      <ul className="wl-warnings">
-                        {detail.markers.map((m) => <li key={`${m.type}-${m.childTf}`}><b>{m.label}</b> — {m.detail}</li>)}
-                      </ul>
-                    </div>
-                  ) : <p className="muted">锚定周期下暂无逆向/共振标记。</p>}
-                  <div className="wd-actions">
-                    <button type="button" className="btn ghost" disabled={agentBusy} onClick={onAgent}>
-                      {agentBusy ? '分析中…' : 'Agent 跨周期辅助'}
-                    </button>
-                  </div>
-                  {agentText ? <pre className="ag-llm-summary" style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{agentText}</pre> : null}
-                </>
-              ) : null}
-            </>
-          ) : null}
-        </aside>
+      </section>
+      {err ? <div className="err">{err}</div> : null}
+      {loading && data ? <div className="ob-busy muted">后台刷新中…</div> : null}
+      <div className="as-columns ob-columns">
+        {(data.columns || []).map((c) => <OpportunityBoardColumn key={c.key} col={c} />)}
       </div>
+      <p className="wd-note" style={{ marginTop: 12 }}>{data.riskNote}</p>
     </div>
   );
 }
@@ -3625,15 +3697,10 @@ export default function HomePage() {
   const [casesErr, setCasesErr] = useState('');
   const [casesLoading, setCasesLoading] = useState(false);
 
-  const [tfFocusList, setTfFocusList] = useState(null);
-  const [tfFocusListErr, setTfFocusListErr] = useState('');
-  const [tfFocusDetail, setTfFocusDetail] = useState(null);
-  const [tfFocusDetailErr, setTfFocusDetailErr] = useState('');
-  const [tfFocusLoading, setTfFocusLoading] = useState(false);
-  const [tfFocusSel, setTfFocusSel] = useState('');
-  const [tfFocusAnchor, setTfFocusAnchor] = useState('15m');
-  const [tfFocusAgent, setTfFocusAgent] = useState('');
-  const [tfFocusAgentBusy, setTfFocusAgentBusy] = useState(false);
+  const [opportunityBoard, setOpportunityBoard] = useState(null);
+  const [opportunityBoardErr, setOpportunityBoardErr] = useState('');
+  const [opportunityBoardLoading, setOpportunityBoardLoading] = useState(false);
+  const [boardInterval, setBoardInterval] = useState('15m');
 
   const [agent, setAgent] = useState(null);
   const [agentErr, setAgentErr] = useState('');
@@ -3814,61 +3881,22 @@ export default function HomePage() {
     }
   }, [authHeader]);
 
-  const loadTfFocusList = useCallback(async () => {
-    setTfFocusLoading(true);
+  const loadOpportunityBoard = useCallback(async (force = false) => {
+    setOpportunityBoardLoading(true);
     try {
-      const res = await fetch('/api/v1/tf-focus', { headers: authHeader });
+      const qs = new URLSearchParams({ interval: boardInterval });
+      if (force) qs.set('force', '1');
+      const res = await fetch(`/api/v1/opportunity-board?${qs}`, { headers: authHeader });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      setTfFocusList(body);
-      setTfFocusListErr('');
+      setOpportunityBoard(body);
+      setOpportunityBoardErr('');
     } catch (err) {
-      setTfFocusListErr(err.message || '列表加载失败');
+      setOpportunityBoardErr(err.message || '看板加载失败');
     } finally {
-      setTfFocusLoading(false);
+      setOpportunityBoardLoading(false);
     }
-  }, [authHeader]);
-
-  const loadTfFocusDetail = useCallback(async (symbol, anchor) => {
-    if (!symbol) return;
-    setTfFocusLoading(true);
-    setTfFocusDetailErr('');
-    try {
-      const qs = new URLSearchParams({ anchor: anchor || '15m' });
-      const res = await fetch(`/api/v1/tf-focus/${encodeURIComponent(symbol)}?${qs}`, { headers: authHeader });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      setTfFocusDetail(body);
-      setTfFocusAgent('');
-    } catch (err) {
-      setTfFocusDetailErr(err.message || '结构加载失败');
-    } finally {
-      setTfFocusLoading(false);
-    }
-  }, [authHeader]);
-
-  const runTfFocusAgent = useCallback(async () => {
-    if (!tfFocusSel) return;
-    setTfFocusAgentBusy(true);
-    try {
-      const res = await fetch('/api/v1/tf-focus/agent', {
-        method: 'POST',
-        headers: { ...authHeader, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          symbol: tfFocusSel,
-          anchorTf: tfFocusAnchor,
-          question: '结合锚定周期与小周期标记，判断更像延续还是反转风险？',
-        }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      setTfFocusAgent(body.answer || '');
-    } catch (err) {
-      setTfFocusAgent(err.message || 'Agent 失败');
-    } finally {
-      setTfFocusAgentBusy(false);
-    }
-  }, [authHeader, tfFocusAnchor, tfFocusSel]);
+  }, [authHeader, boardInterval]);
 
   const loadDecision = useCallback(async (force = false) => {
     setDecisionLoading(true);
@@ -3949,10 +3977,21 @@ export default function HomePage() {
     };
   }, [tab, loadWatch, pollMs]);
 
+  const boardPollMs = boardInterval === '1h' ? 60 * 60 * 1000 : 15 * 60 * 1000;
+
   useEffect(() => {
-    if (tab !== 'global') return;
-    loadTfFocusList();
-  }, [tab, loadTfFocusList]);
+    if (tab !== 'global') return undefined;
+    let cancelled = false;
+    async function tick() {
+      if (!cancelled) await loadOpportunityBoard(false);
+    }
+    tick();
+    const id = setInterval(tick, boardPollMs);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [tab, loadOpportunityBoard, boardPollMs]);
 
   useEffect(() => {
     if (tab !== 'research' || research) return;
@@ -3973,11 +4012,6 @@ export default function HomePage() {
     if (tab !== 'cases') return;
     loadDecisionCases();
   }, [tab, loadDecisionCases]);
-
-  useEffect(() => {
-    if (tab !== 'global' || !tfFocusSel) return;
-    loadTfFocusDetail(tfFocusSel, tfFocusAnchor);
-  }, [tab, tfFocusSel, tfFocusAnchor, loadTfFocusDetail]);
 
   useEffect(() => {
     if (tab !== 'agent' || agent) return;
@@ -4116,21 +4150,14 @@ export default function HomePage() {
       ) : null}
 
       {tab === 'global' ? (
-        <TfFocusView
-          list={tfFocusList}
-          listErr={tfFocusListErr}
-          detail={tfFocusDetail}
-          detailErr={tfFocusDetailErr}
-          loading={tfFocusLoading}
-          busy={tfFocusLoading}
-          sel={tfFocusSel}
-          anchorTf={tfFocusAnchor}
-          agentText={tfFocusAgent}
-          agentBusy={tfFocusAgentBusy}
-          onSelect={(sym) => { setTfFocusSel(sym); setTfFocusDetail(null); }}
-          onAnchor={setTfFocusAnchor}
-          onReload={loadTfFocusList}
-          onAgent={runTfFocusAgent}
+        <OpportunityBoardView
+          data={opportunityBoard}
+          err={opportunityBoardErr}
+          loading={opportunityBoardLoading && !opportunityBoard}
+          busy={opportunityBoardLoading}
+          interval={boardInterval}
+          setIntervalMode={setBoardInterval}
+          onReload={() => loadOpportunityBoard(true)}
         />
       ) : null}
 

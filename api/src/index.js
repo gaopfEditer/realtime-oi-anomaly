@@ -10,6 +10,7 @@ const { buildStrategyPayload } = require('./strategies');
 const { buildDecisionPayload } = require('./decision');
 const { createDecisionHub } = require('./decision-hub');
 const { buildTfFocus, analyzeTfFocusAgent, listFocusSymbols } = require('./tf-focus');
+const { buildOpportunityBoard } = require('./opportunity-board');
 const { buildAgentPayload } = require('./agent');
 const { createAgentLlmRouter } = require('./agent-llm');
 const { readLatest, getScanState, runOpportunityScan, startOpportunityScheduler } = require('./opportunity-scan');
@@ -3564,6 +3565,20 @@ app.post('/api/v1/decision/feedback', (req, res) => {
 app.get('/api/v1/decision', async (req, res) => {
   try {
     const payload = await buildDecisionPayload(req.query.force === '1');
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/opportunity-board', async (req, res) => {
+  try {
+    const interval = typeof req.query.interval === 'string' ? req.query.interval : '15m';
+    const payload = await buildOpportunityBoard({
+      interval,
+      force: req.query.force === '1',
+      getAnomalies: () => anomalies,
+    });
     return res.json(payload);
   } catch (err) {
     return res.status(500).json({ available: false, error: String(err.message || err) });

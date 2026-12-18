@@ -321,7 +321,8 @@ Agent 页顶部的「AI 研究助手」不是聊天框：模型只是在后端�
 | GET | `/api/v1/assets` | 主要资产看板（读 `api/config/assets.json` + TradingView 快照，25s 缓存；支持 `?force=1`） |
 | GET | `/api/v1/research` | 规律观察与机会发现（Nasdaq / FRED / Binance 日线，载荷缓存 30min；`?force=1` 重建载荷，历史缓存仍为 12h） |
 | GET | `/api/v1/strategies` | 全球策略库（10 个模板 × 资产 × 状态的回测与候选，复用日线历史，载荷缓存 30min；`?force=1` 重建） |
-| GET | `/api/v1/tf-focus` | **实时机会** Tab 列表（观察池活跃 + OI 异动标的） |
+| GET | `/api/v1/opportunity-board` | **实时机会** 全表矩阵：`agent`（规则评判）+ `backtest`（OI 判定类型挂 judgment 回测）；`?interval=15m\|1h` |
+| GET | `/api/v1/tf-focus` | 单标的/观察池列表（详情见 `:symbol`） |
 | GET | `/api/v1/tf-focus/:symbol` | 多周期结构（形态/量能/判定，非涨幅）；`?anchor=15m\|1h\|4h\|1d` |
 | POST | `/api/v1/tf-focus/agent` | 跨周期确定性辅助 `{ symbol, anchorTf, question? }` |
 | GET | `/api/v1/decision/cases` | **综合案例**（OI 异动 + 观察池 + 策略路由 + 规则综合评级；`?q=&limit=`） |
