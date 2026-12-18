@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "updated": "2026-12-18",
+  "note": "策略元数据只读引用；胜率/avgR 来自仓库内回测文档与 JSON，禁止运行时改写。",
+  "liquidityTiers": {
+    "T1": { "advMinUsd": 500000000, "oiMinUsd": 100000000, "action": "skip_event_pulse", "note": "EVENT_OI_STRATEGIES：T1 OI 增做多 4h 平均偏弱" },
+    "T2": { "advMinUsd": 100000000, "oiMinUsd": 30000000, "action": "event_and_watch", "note": "S1/S2/S3 主池" },
+    "T3": { "advMinUsd": 20000000, "oiMinUsd": 5000000, "action": "event_and_watch", "note": "S1/S2/S3 主池" },
+    "T4": { "advMinUsd": 0, "oiMinUsd": 0, "action": "skip_or_s4_only", "note": "默认综合卡硬性观望/跳过事件脉冲" }
+  },
+  "strategies": [
+    {
+      "id": "watchlist_volume",
+      "family": "watchlist",
+      "label": "观察池 · 箱体量能",
+      "action": "observe_structure",
+      "latency": "5m_poll_ok",
+      "evidence": "WATCHLIST_STRATEGY / OPTIMIZATION_REPORT",
+      "stats": { "window": "91d", "avgR": 0.018, "n": 286, "note": "OI 作线索，等箱体+放量" }
+    },
+    {
+      "id": "event_S1",
+      "family": "event",
+      "label": "事件 S1 · OI 方向脉冲",
+      "action": "event_pulse_only_if_low_latency",
+      "latency": "sub_5s_required",
+      "evidence": "EVENT_OI_STRATEGIES §1 S1 T2/T3",
+      "stats": { "window": "91d", "winRate": 0.774, "avgR": 1.49, "n": 2903 },
+      "constraints": ["下一根 5m 开盘成交", "晚一根 5m avgR 转负", "非 5m 轮询 bot 上界"]
+    },
+    {
+      "id": "event_S2",
+      "family": "event",
+      "label": "事件 S2 · 吸收反转",
+      "action": "event_conditional",
+      "latency": "sub_5s_required",
+      "evidence": "EVENT_OI_STRATEGIES",
+      "stats": { "window": "91d", "note": "见 EVENT_OI_STRATEGIES 分象限表" },
+      "constraints": ["同 S1 延迟敏感"]
+    },
+    {
+      "id": "judgment_overlay",
+      "family": "judgment",
+      "label": "延续/反转判定",
+      "action": "context_only",
+      "evidence": "backtest-results/judgment/judgment-strategy.json",
+      "stats": { "window": "91d", "decisions": 6149, "note": "生产 judgeOiSignal 与回测口径可能不一致" }
+    }
+  ],
+  "hubDefaults": {
+    "philosophy": "parallel",
+    "judgmentMode": "dual",
+    "agentMode": "deterministic",
+    "comment": "用户未拍板时 Phase1 采用：观察池与事件并列展示；生产判定+回测免责声明；不默认调 LLM"
+  }
+}

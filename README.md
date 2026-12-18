@@ -321,6 +321,12 @@ Agent 页顶部的「AI 研究助手」不是聊天框：模型只是在后端�
 | GET | `/api/v1/assets` | 主要资产看板（读 `api/config/assets.json` + TradingView 快照，25s 缓存；支持 `?force=1`） |
 | GET | `/api/v1/research` | 规律观察与机会发现（Nasdaq / FRED / Binance 日线，载荷缓存 30min；`?force=1` 重建载荷，历史缓存仍为 12h） |
 | GET | `/api/v1/strategies` | 全球策略库（10 个模板 × 资产 × 状态的回测与候选，复用日线历史，载荷缓存 30min；`?force=1` 重建） |
+| GET | `/api/v1/tf-focus` | **实时机会** Tab 列表（观察池活跃 + OI 异动标的） |
+| GET | `/api/v1/tf-focus/:symbol` | 多周期结构（形态/量能/判定，非涨幅）；`?anchor=15m\|1h\|4h\|1d` |
+| POST | `/api/v1/tf-focus/agent` | 跨周期确定性辅助 `{ symbol, anchorTf, question? }` |
+| GET | `/api/v1/decision/cases` | **综合案例**（OI 异动 + 观察池 + 策略路由 + 规则综合评级；`?q=&limit=`） |
+| GET | `/api/v1/decision/cases/:id` | 单张 Decision Case 详情 |
+| POST | `/api/v1/decision/feedback` | 案例反馈 `{ caseId, action: agree\|watch\|skip, note? }` → `api/data/decision-case-feedback.json` |
 | GET | `/api/v1/decision` | 决策看板（市场环境 / 资产偏置 / 机会状态 / 判断台账，复用策略库与日线历史，载荷缓存 30min；`?force=1` 重建） |
 | GET | `/api/v1/agent` | Agent 研究编排（五维评级 / 新闻核验 / P0–P3 变化 / 研究记忆，复用决策与策略输出，载荷缓存 30min；`?force=1` 重建） |
 | GET | `/api/agent/config` | AI Agent 配置（provider / model / baseHost / 是否已配置；不返回密钥） |
@@ -391,6 +397,9 @@ api/src/signals.js        强平聚合与延续/反转纯函数判定
 api/src/research.js       日线历史抓取、特征/规律/相似状态/相关性计算
 api/src/strategies.js     策略模板、日线回测引擎、状态过滤、适配矩阵与候选扫描
 api/src/decision.js       市场环境、资产偏置、机会状态机与判断台账
+api/src/decision-hub.js   OI 综合案例编排（异动 + 观察池 + 策略路由）
+api/src/decision-scoring.js  案例评级与 strategy-registry 纯函数
+api/config/strategy-registry.json  策略/回测元数据（只读引用）
 api/src/agent.js          Agent 研究编排：周线、五维评级、新闻核验、变化与记忆
 api/src/agent-llm/        AI 研究助手：模型网关 / 只读工具 / 上下文 / 运行循环 / 校验 / 存储 / 路由
 api/config/assets.json    50 个主要资产配置（分组 / 级别 / 属性 / 驱动）

@@ -295,4 +295,12 @@ async function analyzeCards(body = {}) {
   };
 }
 
-module.exports = { analyzeCards };
+module.exports = {
+  analyzeCards,
+  describeMorphology,
+  describeVolume,
+  describeOi,
+  anomaliesOf,
+  assetKind,
+  tfFor,
+};

@@ -13,6 +13,7 @@ const TABS = [
   { id: 'global', label: '实时机会' },
   { id: 'research', label: '研究' },
   { id: 'decision', label: '决策' },
+  { id: 'cases', label: '综合案例' },
   { id: 'agent', label: 'Agent' },
   { id: 'fund', label: '资金' },
 ];
@@ -2273,6 +2274,212 @@ function dcHit(v) {
   return v == null ? '—' : `${(v * 100).toFixed(1)}%`;
 }
 
+function verdictLabel(v) {
+  if (v === 'engage') return '可关注执行';
+  if (v === 'skip') return '跳过';
+  return '观察';
+}
+
+function tfBiasClass(bias) {
+  if (bias === 'bullish') return 'up';
+  if (bias === 'bearish') return 'down';
+  return '';
+}
+
+function TfFocusView({
+  list,
+  listErr,
+  detail,
+  detailErr,
+  loading,
+  busy,
+  sel,
+  anchorTf,
+  agentText,
+  agentBusy,
+  onSelect,
+  onAnchor,
+  onReload,
+  onAgent,
+}) {
+  const symbols = list?.symbols || [];
+  return (
+    <div className="simple-main bt-page">
+      <section className="as-hero">
+        <div>
+          <div className="bt-eyebrow">实时机会 · MULTI-TF STRUCTURE</div>
+          <h1>形态 / 量能 / 延续·反转</h1>
+          <p className="bt-sub">
+            按周期看<strong>结构偏多偏空</strong>（EMA、突破、影线、量比），不是各周期涨跌幅。
+            点选锚定大周期后，小周期逆向或共振会标记；可请求 Agent 结合其它周期辅助判断。
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">{symbols.length} 个标的</span>
+            <span className="bt-tag">观察池 + OI 异动</span>
+            <span className="bt-tag warn">研究口径</span>
+          </div>
+        </div>
+        <button type="button" className="as-refresh" disabled={busy} onClick={onReload}>{busy ? '刷新中…' : '刷新列表'}</button>
+      </section>
+      {listErr ? <div className="err">{listErr}</div> : null}
+      <div className="watch-body" style={{ minHeight: 360 }}>
+        <div className="watch-list" style={{ maxWidth: 320 }}>
+          {symbols.map((s) => (
+            <button
+              key={s.symbol}
+              type="button"
+              className={`watch-card ${sel === s.symbol ? 'active' : ''}`}
+              onClick={() => onSelect(s.symbol)}
+            >
+              <div className="watch-card-top">
+                <b>{s.symbol}</b>
+                <span className="muted">{(s.sources || []).join('+')}</span>
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>{s.name}</div>
+            </button>
+          ))}
+          {!symbols.length && !loading ? <div className="empty">暂无关注标的</div> : null}
+        </div>
+        <aside className="watch-side" style={{ flex: 1 }}>
+          {!sel ? (
+            <p className="wd-note">左侧选币种；再点周期作为锚定，查看各周期结构与标记。</p>
+          ) : null}
+          {sel ? (
+            <>
+              <div className="wd-head">
+                <h2>{sel}</h2>
+                <div className="seg">
+                  {['15m', '1h', '4h', '1d'].map((t) => (
+                    <button key={t} type="button" className={anchorTf === t ? 'active' : ''} onClick={() => onAnchor(t)}>{t}</button>
+                  ))}
+                </div>
+                <span className="muted">锚定 {anchorTf}</span>
+              </div>
+              {detailErr ? <div className="err">{detailErr}</div> : null}
+              {loading && !detail ? <div className="bt-loading">拉取各周期 K 线与结构…</div> : null}
+              {detail ? (
+                <>
+                  <div className="wl-list" style={{ display: 'grid', gap: 8 }}>
+                    {(detail.timeframes || []).map((t) => (
+                      <article
+                        key={t.tf}
+                        className={`wl-card ${anchorTf === t.tf ? 'active' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onAnchor(t.tf)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onAnchor(t.tf); } }}
+                        title="点击设为锚定周期"
+                      >
+                        <header className="wl-card-head">
+                          <b>{t.tf}</b>
+                          {anchorTf === t.tf ? <span className="bt-tag">锚定</span> : null}
+                          {t.error ? <span className="warn">{t.error}</span> : (
+                            <span className={tfBiasClass(t.structure?.bias)}>{t.structure?.label || '—'}</span>
+                          )}
+                        </header>
+                        {!t.error ? (
+                          <>
+                            <p className="wl-card-sub">{t.morphology?.label} · {t.volume?.note || '—'}</p>
+                            {t.judgment ? <p className="wl-card-sub">判定 {t.judgment.label} · {t.judgment.confidence}%</p> : null}
+                            {(t.anomalies || []).length ? <ul className="wl-reasons">{t.anomalies.slice(0, 3).map((x) => <li key={x}>{x}</li>)}</ul> : null}
+                          </>
+                        ) : null}
+                      </article>
+                    ))}
+                  </div>
+                  {(detail.markers || []).length ? (
+                    <div className="wd-section">
+                      <h3>跨周期标记</h3>
+                      <ul className="wl-warnings">
+                        {detail.markers.map((m) => <li key={`${m.type}-${m.childTf}`}><b>{m.label}</b> — {m.detail}</li>)}
+                      </ul>
+                    </div>
+                  ) : <p className="muted">锚定周期下暂无逆向/共振标记。</p>}
+                  <div className="wd-actions">
+                    <button type="button" className="btn ghost" disabled={agentBusy} onClick={onAgent}>
+                      {agentBusy ? '分析中…' : 'Agent 跨周期辅助'}
+                    </button>
+                  </div>
+                  {agentText ? <pre className="ag-llm-summary" style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{agentText}</pre> : null}
+                </>
+              ) : null}
+            </>
+          ) : null}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function DecisionCasesView({ data, err, loading, busy, onReload, onFeedback }) {
+  const [fbNote, setFbNote] = useState('');
+  const [fbBusy, setFbBusy] = useState('');
+  if (loading && !data) {
+    return <div className="simple-main bt-page"><div className="bt-loading">聚合 OI 异动与观察池…</div></div>;
+  }
+  if (err && !data) {
+    return (
+      <div className="simple-main bt-page">
+        <div className="bt-error">
+          <h2>综合案例加载失败</h2>
+          <p>{err}</p>
+          <button type="button" className="as-refresh" onClick={onReload}>重试</button>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return null;
+  const cases = data.cases || [];
+  const defaults = data.hubDefaults || {};
+  const submitFb = async (caseId, action) => {
+    setFbBusy(`${caseId}:${action}`);
+    try { await onFeedback(caseId, action, fbNote); } finally { setFbBusy(''); }
+  };
+  return (
+    <div className="simple-main bt-page">
+      <section className="as-hero">
+        <div>
+          <div className="bt-eyebrow">DECISION CASE</div>
+          <h1>OI 异动 · 观察池 · 策略路由</h1>
+          <p className="bt-sub">
+            默认配置：{defaults.philosophy || 'parallel'} / 判定 {defaults.judgmentMode || 'dual'} / Agent {defaults.agentMode || 'deterministic'}
+          </p>
+          <div className="bt-tags">
+            <span className="bt-tag">展示 {cases.length} / 共 {data.total ?? cases.length}</span>
+            <span className="bt-tag warn">{data.riskNote || '研究口径，非投资建议'}</span>
+          </div>
+        </div>
+        <button type="button" className="as-refresh" disabled={busy} onClick={onReload}>{busy ? '刷新中…' : '刷新'}</button>
+      </section>
+      <div className="bt-block">
+        <input className="wl-q" placeholder="反馈备注（可选）" value={fbNote} onChange={(e) => setFbNote(e.target.value)} />
+      </div>
+      {cases.length === 0 ? <div className="empty"><p>当前无活跃 OI 异动或观察池条目</p></div> : null}
+      <div className="wl-list">
+        {cases.map((c) => (
+          <article key={c.id} className="wl-card">
+            <header className="wl-card-head">
+              <Link href={`/coin/${c.symbol}`}><b>{c.symbol}</b></Link>
+              <span>{c.liquidity?.tier}</span>
+              <span>{verdictLabel(c.composite?.verdict)} · {c.composite?.confidence}%</span>
+            </header>
+            <p className="wl-card-sub">{c.composite?.headline}</p>
+            <ul className="wl-reasons">{(c.composite?.checklist || []).map((x) => <li key={x}>{x}</li>)}</ul>
+            <ul className="wl-warnings">{(c.composite?.risks || []).map((x) => <li key={x}>{x}</li>)}</ul>
+            <div className="bt-tags">{(c.strategyRoutes || []).map((r) => <span key={`${r.id}-${r.fit}`} className="bt-tag">{r.label} · {r.fit}</span>)}</div>
+            {c.judgment?.backtestNote ? <p className="wl-card-sub">{c.judgment.backtestNote}</p> : null}
+            <div className="wl-fb">
+              <button type="button" disabled={!!fbBusy} onClick={() => submitFb(c.id, 'agree')}>同意</button>
+              <button type="button" disabled={!!fbBusy} onClick={() => submitFb(c.id, 'watch')}>观望</button>
+              <button type="button" disabled={!!fbBusy} onClick={() => submitFb(c.id, 'skip')}>跳过</button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function DecisionView({ data, err, loading, busy, onReload }) {
   if (loading && !data) {
     return <div className="simple-main bt-page"><div className="bt-loading">计算市场环境、资产偏置与机会状态…</div></div>;
@@ -3414,6 +3621,20 @@ export default function HomePage() {
   const [decisionErr, setDecisionErr] = useState('');
   const [decisionLoading, setDecisionLoading] = useState(false);
 
+  const [cases, setCases] = useState(null);
+  const [casesErr, setCasesErr] = useState('');
+  const [casesLoading, setCasesLoading] = useState(false);
+
+  const [tfFocusList, setTfFocusList] = useState(null);
+  const [tfFocusListErr, setTfFocusListErr] = useState('');
+  const [tfFocusDetail, setTfFocusDetail] = useState(null);
+  const [tfFocusDetailErr, setTfFocusDetailErr] = useState('');
+  const [tfFocusLoading, setTfFocusLoading] = useState(false);
+  const [tfFocusSel, setTfFocusSel] = useState('');
+  const [tfFocusAnchor, setTfFocusAnchor] = useState('15m');
+  const [tfFocusAgent, setTfFocusAgent] = useState('');
+  const [tfFocusAgentBusy, setTfFocusAgentBusy] = useState(false);
+
   const [agent, setAgent] = useState(null);
   const [agentErr, setAgentErr] = useState('');
   const [agentLoading, setAgentLoading] = useState(false);
@@ -3446,7 +3667,8 @@ export default function HomePage() {
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
     const t = sp.get('tab');
-    if (t && TABS.some((x) => x.id === t)) setTab(t);
+    if (t === 'focus') setTab('global');
+    else if (t && TABS.some((x) => x.id === t)) setTab(t);
   }, []);
 
   useEffect(() => {
@@ -3565,6 +3787,89 @@ export default function HomePage() {
     }
   }, []);
 
+  const loadDecisionCases = useCallback(async () => {
+    setCasesLoading(true);
+    try {
+      const res = await fetch('/api/v1/decision/cases', { headers: authHeader });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setCases(body);
+      setCasesErr('');
+    } catch (err) {
+      setCasesErr(err.message || '综合案例加载失败');
+    } finally {
+      setCasesLoading(false);
+    }
+  }, [authHeader]);
+
+  const postCaseFeedback = useCallback(async (caseId, action, note) => {
+    const res = await fetch('/api/v1/decision/feedback', {
+      method: 'POST',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId, action, note }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `feedback ${res.status}`);
+    }
+  }, [authHeader]);
+
+  const loadTfFocusList = useCallback(async () => {
+    setTfFocusLoading(true);
+    try {
+      const res = await fetch('/api/v1/tf-focus', { headers: authHeader });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setTfFocusList(body);
+      setTfFocusListErr('');
+    } catch (err) {
+      setTfFocusListErr(err.message || '列表加载失败');
+    } finally {
+      setTfFocusLoading(false);
+    }
+  }, [authHeader]);
+
+  const loadTfFocusDetail = useCallback(async (symbol, anchor) => {
+    if (!symbol) return;
+    setTfFocusLoading(true);
+    setTfFocusDetailErr('');
+    try {
+      const qs = new URLSearchParams({ anchor: anchor || '15m' });
+      const res = await fetch(`/api/v1/tf-focus/${encodeURIComponent(symbol)}?${qs}`, { headers: authHeader });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setTfFocusDetail(body);
+      setTfFocusAgent('');
+    } catch (err) {
+      setTfFocusDetailErr(err.message || '结构加载失败');
+    } finally {
+      setTfFocusLoading(false);
+    }
+  }, [authHeader]);
+
+  const runTfFocusAgent = useCallback(async () => {
+    if (!tfFocusSel) return;
+    setTfFocusAgentBusy(true);
+    try {
+      const res = await fetch('/api/v1/tf-focus/agent', {
+        method: 'POST',
+        headers: { ...authHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: tfFocusSel,
+          anchorTf: tfFocusAnchor,
+          question: '结合锚定周期与小周期标记，判断更像延续还是反转风险？',
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      setTfFocusAgent(body.answer || '');
+    } catch (err) {
+      setTfFocusAgent(err.message || 'Agent 失败');
+    } finally {
+      setTfFocusAgentBusy(false);
+    }
+  }, [authHeader, tfFocusAnchor, tfFocusSel]);
+
   const loadDecision = useCallback(async (force = false) => {
     setDecisionLoading(true);
     try {
@@ -3645,18 +3950,9 @@ export default function HomePage() {
   }, [tab, loadWatch, pollMs]);
 
   useEffect(() => {
-    if (tab !== 'global') return undefined;
-    let cancelled = false;
-    async function tick() {
-      if (!cancelled) await loadAssets();
-    }
-    tick();
-    const id = setInterval(tick, 30000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [tab, loadAssets]);
+    if (tab !== 'global') return;
+    loadTfFocusList();
+  }, [tab, loadTfFocusList]);
 
   useEffect(() => {
     if (tab !== 'research' || research) return;
@@ -3672,6 +3968,16 @@ export default function HomePage() {
     if (tab !== 'decision' || decision) return;
     loadDecision();
   }, [tab, decision, loadDecision]);
+
+  useEffect(() => {
+    if (tab !== 'cases') return;
+    loadDecisionCases();
+  }, [tab, loadDecisionCases]);
+
+  useEffect(() => {
+    if (tab !== 'global' || !tfFocusSel) return;
+    loadTfFocusDetail(tfFocusSel, tfFocusAnchor);
+  }, [tab, tfFocusSel, tfFocusAnchor, loadTfFocusDetail]);
 
   useEffect(() => {
     if (tab !== 'agent' || agent) return;
@@ -3810,12 +4116,21 @@ export default function HomePage() {
       ) : null}
 
       {tab === 'global' ? (
-        <AssetView
-          data={assets}
-          err={assetsErr}
-          loading={assetsLoading && !assets}
-          busy={assetsLoading}
-          onReload={() => loadAssets(true)}
+        <TfFocusView
+          list={tfFocusList}
+          listErr={tfFocusListErr}
+          detail={tfFocusDetail}
+          detailErr={tfFocusDetailErr}
+          loading={tfFocusLoading}
+          busy={tfFocusLoading}
+          sel={tfFocusSel}
+          anchorTf={tfFocusAnchor}
+          agentText={tfFocusAgent}
+          agentBusy={tfFocusAgentBusy}
+          onSelect={(sym) => { setTfFocusSel(sym); setTfFocusDetail(null); }}
+          onAnchor={setTfFocusAnchor}
+          onReload={loadTfFocusList}
+          onAgent={runTfFocusAgent}
         />
       ) : null}
 
@@ -3846,6 +4161,17 @@ export default function HomePage() {
           loading={decisionLoading && !decision}
           busy={decisionLoading}
           onReload={() => loadDecision(true)}
+        />
+      ) : null}
+
+      {tab === 'cases' ? (
+        <DecisionCasesView
+          data={cases}
+          err={casesErr}
+          loading={casesLoading && !cases}
+          busy={casesLoading}
+          onReload={loadDecisionCases}
+          onFeedback={postCaseFeedback}
         />
       ) : null}
 

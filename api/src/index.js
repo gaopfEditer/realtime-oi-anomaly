@@ -8,6 +8,8 @@ const { summarizeLiquidations, judgeOiSignal } = require('./signals');
 const { buildResearchPayload } = require('./research');
 const { buildStrategyPayload } = require('./strategies');
 const { buildDecisionPayload } = require('./decision');
+const { createDecisionHub } = require('./decision-hub');
+const { buildTfFocus, analyzeTfFocusAgent, listFocusSymbols } = require('./tf-focus');
 const { buildAgentPayload } = require('./agent');
 const { createAgentLlmRouter } = require('./agent-llm');
 const { readLatest, getScanState, runOpportunityScan, startOpportunityScheduler } = require('./opportunity-scan');
@@ -424,6 +426,12 @@ let liqLastPollAt = 0;
  * 纯内存运行；每 60s 落盘一次，重启后可恢复 6 小时内的观察。
  */
 const watchlist = createWatchlist({ ttlMs: WATCH_TTL_MS, strategy: WATCH_STRATEGY });
+const decisionHub = createDecisionHub({
+  getAnomalies: () => anomalies,
+  getMarket: () => market,
+  watchlist,
+  getDataSource: () => dataSource,
+});
 let lastWatchSaveAt = 0;
 
 function loadWatchStore() {
@@ -3523,10 +3531,81 @@ app.get('/api/v1/strategies', async (req, res) => {
   }
 });
 
+app.get('/api/v1/decision/cases', (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const limit = Number(req.query.limit) || 30;
+    return res.json(decisionHub.listCases({ q, limit }));
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/decision/cases/:id', (req, res) => {
+  try {
+    const out = decisionHub.getCase(req.params.id);
+    if (!out.available) return res.status(404).json(out);
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.post('/api/v1/decision/feedback', (req, res) => {
+  try {
+    const { caseId, action, note } = req.body || {};
+    if (!caseId) return res.status(400).json({ error: '缺少 caseId' });
+    const entry = decisionHub.appendFeedback(caseId, action, note);
+    return res.json({ ok: true, entry });
+  } catch (err) {
+    return res.status(500).json({ error: String(err.message || err) });
+  }
+});
 app.get('/api/v1/decision', async (req, res) => {
   try {
     const payload = await buildDecisionPayload(req.query.force === '1');
     return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/tf-focus', (req, res) => {
+  try {
+    return res.json(listFocusSymbols({
+      getAnomalies: () => anomalies,
+      watchlist,
+    }));
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.get('/api/v1/tf-focus/:symbol', async (req, res) => {
+  try {
+    const anchorTf = typeof req.query.anchor === 'string' ? req.query.anchor : '15m';
+    const sym = String(req.params.symbol || '').toUpperCase();
+    const card = anomalies.find((a) => a.symbol === sym && a.eventKind === 'oi') || null;
+    const payload = await buildTfFocus(sym, {
+      anchorTf,
+      card: card ? {
+        oiDeltaPct: card.oiDeltaPct,
+        pricePct: card.pricePct,
+        eventLabel: card.eventLabel,
+        side: card.side,
+        judgment: card.judgment,
+      } : null,
+    });
+    return res.json(payload);
+  } catch (err) {
+    return res.status(500).json({ available: false, error: String(err.message || err) });
+  }
+});
+
+app.post('/api/v1/tf-focus/agent', async (req, res) => {
+  try {
+    const out = await analyzeTfFocusAgent(req.body || {});
+    return res.json(out);
   } catch (err) {
     return res.status(500).json({ available: false, error: String(err.message || err) });
   }
